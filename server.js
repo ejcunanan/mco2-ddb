@@ -18,7 +18,6 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/api', apiRoutes);
 
-// Poll every 5 seconds to replay queued writes once downed nodes recover
 setInterval(() => {
   replayPendingQueue().catch(() => {});
 }, 5000);
