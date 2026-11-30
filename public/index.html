@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MCO2 Distributed Database Control Panel</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 24px; }
+    h1, h2 { margin-top: 0; }
+    .container { max-width: 1200px; margin: 0 auto; display: grid; gap: 20px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+    .status-box { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 12px; }
+    .online { color: #4ade80; font-weight: 700; }
+    .offline { color: #f87171; font-weight: 700; }
+    label { display: block; font-size: 0.85rem; color: #94a3b8; margin-bottom: 4px; }
+    input, select, button { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; margin-bottom: 10px; }
+    button { background: #2563eb; border: none; font-weight: 600; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    button.warn { background: #d97706; }
+    button.danger { background: #dc2626; }
+    button.success { background: #059669; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #334155; }
+    th { color: #94a3b8; }
+    pre { background: #0f172a; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 0.82rem; color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h1>MCO2 Distributed Database — <span id="nodeBanner">Loading...</span></h1>
+        <div style="display:flex; gap:10px; width:340px;">
+          <button onclick="loadStatus()">Refresh Status</button>
+          <button class="success" onclick="triggerRecovery()">Flush Queue</button>
+        </div>
+      </div>
+      <div class="grid-3" id="nodeCards"></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>Transaction &amp; Concurrency Controls</h2>
+        <label>SQL Transaction Isolation Level</label>
+        <select id="isolationLevel">
+          <option value="READ UNCOMMITTED">READ UNCOMMITTED</option>
+          <option value="READ COMMITTED">READ COMMITTED</option>
+          <option value="REPEATABLE READ" selected>REPEATABLE READ</option>
+          <option value="SERIALIZABLE">SERIALIZABLE</option>
+        </select>
+        <label>Simulated Lock Hold Delay (ms — for concurrency/locking demos)</label>
+        <input type="number" id="delayMs" value="0" min="0" max="15000" step="500" />
+        <label>Last Operation Log</label>
+        <pre id="outputLog">Ready.</pre>
+      </div>
+
+      <div class="card">
+        <h2>Insert / Update Train Stop (Distributed Write)</h2>
+        <div class="grid-2">
+          <div>
+            <label>Stop ID (Primary Key)</label>
+            <input type="number" id="stopId" placeholder="e.g. 9999991" />
+          </div>
+          <div>
+            <label>Service Date</label>
+            <input type="date" id="serviceDate" value="2021-03-01" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label>Service Type (Routes to Node 2 vs Node 3)</label>
+            <select id="serviceType">
+              <option value="Intercity">Intercity (Node 1 + Node 2)</option>
+              <option value="Sprinter">Sprinter (Node 1 + Node 3)</option>
+              <option value="Stoptrein">Stoptrein (Node 1 + Node 3)</option>
+              <option value="ICE International">ICE International (Node 1 + Node 3)</option>
+            </select>
+          </div>
+          <div>
+            <label>Arrival Delay (minutes)</label>
+            <input type="number" id="arrivalDelay" value="0" />
+          </div>
+        </div>
+        <label>Station Name</label>
+        <input type="text" id="stationName" placeholder="e.g. Amsterdam Centraal" />
+        <div class="grid-3">
+          <button onclick="createRecord()">INSERT</button>
+          <button class="warn" onclick="updateRecord()">UPDATE</button>
+          <button class="danger" onclick="deleteRecord()">DELETE</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Query Distributed Records (SELECT)</h2>
+      <div style="display:grid; grid-template-columns: 1fr 1fr 120px 140px; gap:10px;">
+        <input type="text" id="filterStation" placeholder="Filter by station name..." />
+        <select id="filterType">
+          <option value="">All Service Types</option>
+          <option value="Intercity">Intercity</option>
+          <option value="Sprinter">Sprinter</option>
+          <option value="Stoptrein">Stoptrein</option>
+          <option value="ICE International">ICE International</option>
+        </select>
+        <input type="number" id="filterLimit" value="25" min="1" max="500" />
+        <button onclick="fetchStops()">Run SELECT</button>
+      </div>
+      <p id="readMeta" style="color:#94a3b8; font-size:0.85rem;"></p>
+      <table>
+        <thead>
+          <tr>
+            <th>Stop ID</th>
+            <th>Date</th>
+            <th>Service Type</th>
+            <th>Station</th>
+            <th>Delay</th>
+            <th>Version</th>
+          </tr>
+        </thead>
+        <tbody id="stopsTable"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const log = (data) => {
+      document.getElementById('outputLog').textContent = JSON.stringify(data, null, 2);
+    };
+
+    async function loadStatus() {
+      const res = await fetch('/api/status');
+      const data = await res.json();
+      const names = { 1: 'Node 1 (Central Replica - Hera)', 2: 'Node 2 (Intercity Shard - Artemis)', 3: 'Node 3 (Non-Intercity Shard - Athena)' };
+      document.getElementById('nodeBanner').textContent = names[data.currentNode] || `Node ${data.currentNode}`;
+      const container = document.getElementById('nodeCards');
+      container.innerHTML = [1, 2, 3].map(id => {
+        const n = data.nodes[id];
+        return `
+          <div class="status-box">
+            <div><strong>${names[id]}</strong></div>
+            <div class="${n.online ? 'online' : 'offline'}">${n.online ? 'ONLINE' : 'OFFLINE (' + n.error + ')'}</div>
+            <div>Rows: ${n.online ? n.rowCount.toLocaleString() : 'N/A'}</div>
+            ${id === data.currentNode ? `<div>Local Pending Queue: <strong>${data.localPendingQueue}</strong></div>` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function fetchStops() {
+      const isolation = document.getElementById('isolationLevel').value;
+      const station = document.getElementById('filterStation').value;
+      const service_type = document.getElementById('filterType').value;
+      const limit = document.getElementById('filterLimit').value;
+      const params = new URLSearchParams({ isolation, limit });
+      if (station) params.set('station', station);
+      if (service_type) params.set('service_type', service_type);
+
+      const res = await fetch(`/api/stops?${params}`);
+      const data = await res.json();
+      document.getElementById('readMeta').textContent = `Served by Node ${data.sourceNode} | Isolation: ${data.isolationLevel} | Returned: ${data.count} rows`;
+      const tbody = document.getElementById('stopsTable');
+      tbody.innerHTML = (data.rows || []).map(r => `
+        <tr onclick="fillForm(${r.stop_id}, '${String(r.service_date).slice(0,10)}', '${r.service_type.replace(/'/g, "\\'")}', '${r.station_name.replace(/'/g, "\\'")}', ${r.arrival_delay})" style="cursor:pointer;">
+          <td>${r.stop_id}</td>
+          <td>${String(r.service_date).slice(0,10)}</td>
+          <td>${r.service_type}</td>
+          <td>${r.station_name}</td>
+          <td>${r.arrival_delay}</td>
+          <td>${r.version}</td>
+        </tr>
+      `).join('');
+    }
+
+    function fillForm(id, date, type, station, delay) {
+      document.getElementById('stopId').value = id;
+      document.getElementById('serviceDate').value = date;
+      document.getElementById('serviceType').value = type;
+      document.getElementById('stationName').value = station;
+      document.getElementById('arrivalDelay').value = delay;
+    }
+
+    function getPayload() {
+      return {
+        stop_id: Number(document.getElementById('stopId').value),
+        service_date: document.getElementById('serviceDate').value,
+        service_type: document.getElementById('serviceType').value,
+        station_name: document.getElementById('stationName').value,
+        arrival_delay: Number(document.getElementById('arrivalDelay').value),
+        isolation: document.getElementById('isolationLevel').value,
+        delayMs: Number(document.getElementById('delayMs').value)
+      };
+    }
+
+    async function createRecord() {
+      const res = await fetch('/api/stops', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(getPayload())
+      });
+      log(await res.json());
+      loadStatus();
+      fetchStops();
+    }
+
+    async function updateRecord() {
+      const payload = getPayload();
+      const res = await fetch(`/api/stops/${payload.stop_id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      log(await res.json());
+      loadStatus();
+      fetchStops();
+    }
+
+    async function deleteRecord() {
+      const id = document.getElementById('stopId').value;
+      const isolation = encodeURIComponent(document.getElementById('isolationLevel').value);
+      const res = await fetch(`/api/stops/${id}?isolation=${isolation}`, { method: 'DELETE' });
+      log(await res.json());
+      loadStatus();
+      fetchStops();
+    }
+
+    async function triggerRecovery() {
+      const res = await fetch('/api/recover', { method: 'POST' });
+      log(await res.json());
+      loadStatus();
+    }
+
+    loadStatus();
+    fetchStops();
+  </script>
+</body>
+</html>
