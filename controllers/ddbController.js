@@ -549,10 +549,10 @@ export async function simulateCase2(req, res) {
         await conn.query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = version + 1 WHERE ${PK_COL} = ?`, [newDelay, itemId]);
         await sleep(holdMs);
         await conn.commit();
+        const end = Date.now();
 
         await pools[fragmentNodeId].query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = version + 1 WHERE ${PK_COL} = ?`, [newDelay, itemId]);
 
-        const end = Date.now();
         return { txId: 'T1 (Writer)', nodeId: 1, status: 'COMMITTED', isolationLevel, writtenDelay: newDelay, startMs: start - t0, endMs: end - t0, durationMs: end - start };
       } catch (err) {
         if (conn) { try { await conn.rollback(); } catch (_) {} }
