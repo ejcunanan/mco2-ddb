@@ -51,7 +51,13 @@
           <option value="SERIALIZABLE">SERIALIZABLE</option>
         </select>
         <label>Simulated Lock Hold Delay (ms — for concurrency/locking demos)</label>
-        <input type="number" id="delayMs" value="0" min="0" max="15000" step="500" />
+        <input type="number" id="delayMs" value="1500" min="0" max="15000" step="500" />
+        <label>Automated Concurrency Simulations (uses Stop ID &amp; Isolation above)</label>
+        <div class="grid-3">
+          <button onclick="runCase(1)">Run Case #1 (R/R)</button>
+          <button class="warn" onclick="runCase(2)">Run Case #2 (W/R)</button>
+          <button class="danger" onclick="runCase(3)">Run Case #3 (W/W)</button>
+        </div>
         <label>Last Operation Log</label>
         <pre id="outputLog">Ready.</pre>
       </div>
@@ -229,6 +235,22 @@
       const res = await fetch('/api/recover', { method: 'POST' });
       log(await res.json());
       loadStatus();
+    }
+
+    async function runCase(num) {
+      const body = {
+        stop_id: Number(document.getElementById('stopId').value) || undefined,
+        isolationLevel: document.getElementById('isolationLevel').value,
+        delayMs: Number(document.getElementById('delayMs').value) || 1500
+      };
+      const res = await fetch(`/api/simulate/case${num}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      log(await res.json());
+      loadStatus();
+      fetchStops();
     }
 
     loadStatus();
