@@ -513,3 +513,170 @@ export async function simulateCase1(req, res) {
     return res.status(500).json({ success: false, error: err.message });
   }
 }
+
+// ============================================================================
+// 6. CASE #2: CONCURRENT WRITE + READ ON THE SAME DATA ITEM
+// ============================================================================
+export async function simulateCase2(req, res) {
+  try {
+    const isolationLevel = sanitizeIsolation(req.body.isolationLevel || req.body.isolation);
+    const holdMs = Math.min(Math.max(Number(req.body.delayMs) || 1500, 300), 10000);
+
+    let itemId = req.body.itemId || req.body.stop_id;
+    if (!itemId) {
+      const [sample] = await pools[1].query(`SELECT * FROM ${TABLE_NAME} LIMIT 1`);
+      if (!sample.length) return res.status(404).json({ success: false, error: `No records found in ${TABLE_NAME}.` });
+      itemId = sample[0][PK_COL];
+    }
+
+    const [beforeRows] = await pools[1].query(`SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? LIMIT 1`, [itemId]);
+    if (!beforeRows.length) return res.status(404).json({ success: false, error: `Record stop_id=${itemId} not found.` });
+
+    const beforeRow = beforeRows[0];
+    const fragmentNodeId = getFragmentNode(beforeRow);
+    const originalDelay = Number(beforeRow.arrival_delay ?? 0);
+    const newDelay = originalDelay + 5;
+    const t0 = Date.now();
+
+    const runWriter = async () => {
+      const start = Date.now();
+      let conn;
+      try {
+        conn = await pools[1].getConnection();
+        await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+        await conn.beginTransaction();
+        await conn.query(`SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`, [itemId]);
+        await conn.query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = version + 1 WHERE ${PK_COL} = ?`, [newDelay, itemId]);
+        await sleep(holdMs);
+        await conn.commit();
+
+        await pools[fragmentNodeId].query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = version + 1 WHERE ${PK_COL} = ?`, [newDelay, itemId]);
+
+        const end = Date.now();
+        return { txId: 'T1 (Writer)', nodeId: 1, status: 'COMMITTED', isolationLevel, writtenDelay: newDelay, startMs: start - t0, endMs: end - t0, durationMs: end - start };
+      } catch (err) {
+        if (conn) { try { await conn.rollback(); } catch (_) {} }
+        const end = Date.now();
+        return { txId: 'T1 (Writer)', nodeId: 1, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
+      } finally {
+        if (conn) conn.release();
+      }
+    };
+
+    const runReader = async () => {
+      await sleep(200);
+      const start = Date.now();
+      let conn;
+      try {
+        conn = await pools[1].getConnection();
+        await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+        await conn.beginTransaction();
+        const [rows] = await conn.query(`SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? LIMIT 1`, [itemId]);
+        await conn.commit();
+        const end = Date.now();
+        return { txId: 'T2 (Reader)', nodeId: 1, status: 'COMMITTED', isolationLevel, observedDelay: rows[0]?.arrival_delay ?? null, observedVersion: rows[0]?.version ?? null, startMs: start - t0, endMs: end - t0, durationMs: end - start };
+      } catch (err) {
+        if (conn) { try { await conn.rollback(); } catch (_) {} }
+        const end = Date.now();
+        return { txId: 'T2 (Reader)', nodeId: 1, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
+      } finally {
+        if (conn) conn.release();
+      }
+    };
+
+    const [t1Result, t2Result] = await Promise.all([runWriter(), runReader()]);
+
+    const [[finalNode1]] = await pools[1].query(`SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [itemId]);
+    const [[finalShard]] = await pools[fragmentNodeId].query(`SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [itemId]);
+
+    return res.json({
+      success: true,
+      case: 'Case #2: Concurrent Write & Read on Same Data Item',
+      stop_id: itemId,
+      isolationLevel,
+      nodesInvolved: [1, fragmentNodeId],
+      originalDelay,
+      newDelay,
+      dirtyReadOccurred: t2Result.observedDelay === newDelay && t2Result.endMs < t1Result.endMs,
+      blockedUntilCommit: t2Result.endMs >= t1Result.endMs,
+      consistent: finalNode1?.arrival_delay === finalShard?.arrival_delay && finalNode1?.version === finalShard?.version,
+      finalState: { node1: finalNode1, [`node${fragmentNodeId}`]: finalShard },
+      transactions: [t1Result, t2Result],
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+// ============================================================================
+// 7. CASE #3: CONCURRENT WRITES ON THE SAME DATA ITEM
+// ============================================================================
+export async function simulateCase3(req, res) {
+  try {
+    const isolationLevel = sanitizeIsolation(req.body.isolationLevel || req.body.isolation);
+    const holdMs = Math.min(Math.max(Number(req.body.delayMs) || 800, 300), 10000);
+
+    let itemId = req.body.itemId || req.body.stop_id;
+    if (!itemId) {
+      const [sample] = await pools[1].query(`SELECT * FROM ${TABLE_NAME} LIMIT 1`);
+      if (!sample.length) return res.status(404).json({ success: false, error: `No records found in ${TABLE_NAME}.` });
+      itemId = sample[0][PK_COL];
+    }
+
+    const [beforeRows] = await pools[1].query(`SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? LIMIT 1`, [itemId]);
+    if (!beforeRows.length) return res.status(404).json({ success: false, error: `Record stop_id=${itemId} not found.` });
+
+    const beforeRow = beforeRows[0];
+    const fragmentNodeId = getFragmentNode(beforeRow);
+    const startVersion = Number(beforeRow.version ?? 1);
+    const t0 = Date.now();
+
+    const runLockedWrite = async (txId, delayDelta, startOffset, holdDuration) => {
+      if (startOffset > 0) await sleep(startOffset);
+      const start = Date.now();
+      let conn;
+      try {
+        conn = await pools[1].getConnection();
+        await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+        await conn.beginTransaction();
+        const [rows] = await conn.query(`SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`, [itemId]);
+        const nextDelay = Number(rows[0].arrival_delay ?? 0) + delayDelta;
+        await conn.query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = version + 1 WHERE ${PK_COL} = ?`, [nextDelay, itemId]);
+        if (holdDuration > 0) await sleep(holdDuration);
+        await conn.commit();
+        const end = Date.now();
+        return { txId, status: 'COMMITTED', isolationLevel, writtenDelay: nextDelay, startMs: start - t0, endMs: end - t0, durationMs: end - start };
+      } catch (err) {
+        if (conn) { try { await conn.rollback(); } catch (_) {} }
+        const end = Date.now();
+        return { txId, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
+      } finally {
+        if (conn) conn.release();
+      }
+    };
+
+    const [t1Result, t2Result] = await Promise.all([
+      runLockedWrite('T1 (Writer 1: +3 min)', 3, 0, holdMs),
+      runLockedWrite('T2 (Writer 2: +7 min)', 7, 150, 0),
+    ]);
+
+    const [[finalNode1]] = await pools[1].query(`SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [itemId]);
+    await pools[fragmentNodeId].query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = ? WHERE ${PK_COL} = ?`, [finalNode1.arrival_delay, finalNode1.version, itemId]);
+    const [[finalShard]] = await pools[fragmentNodeId].query(`SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [itemId]);
+
+    return res.json({
+      success: true,
+      case: 'Case #3: Concurrent Writes on Same Data Item',
+      stop_id: itemId,
+      isolationLevel,
+      nodesInvolved: [1, fragmentNodeId],
+      serializedProperly: t2Result.endMs >= t1Result.endMs,
+      noLostUpdate: Number(finalNode1.version) === startVersion + 2,
+      consistent: finalNode1.arrival_delay === finalShard.arrival_delay && finalNode1.version === finalShard.version,
+      finalState: { node1: finalNode1, [`node${fragmentNodeId}`]: finalShard },
+      transactions: [t1Result, t2Result],
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
