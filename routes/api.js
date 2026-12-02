@@ -5,7 +5,8 @@ import {
   createStop,
   updateStop,
   deleteStop,
-  replayPendingQueue
+  replayPendingQueue,
+  simulateCase1,
 } from '../controllers/ddbController.js';
 
 const router = express.Router();
@@ -13,15 +14,9 @@ const router = express.Router();
 router.get('/status', getClusterStatus);
 router.get('/stops', readStops);
 router.post('/stops', createStop);
-router.put('/stops/:stopId', updateStop);
-router.delete('/stops/:stopId', deleteStop);
-router.post('/recover', async (req, res) => {
-  try {
-    const result = await replayPendingQueue();
-    res.json({ success: true, ...result });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
+router.put('/stops/:id', updateStop);
+router.delete('/stops/:id', deleteStop);
+router.post('/replication/replay', replayPendingQueue);
+router.post('/simulate/case1', simulateCase1);
 
 export default router;
