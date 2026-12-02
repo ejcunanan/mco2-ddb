@@ -21,10 +21,36 @@
     button.warn { background: #d97706; }
     button.danger { background: #dc2626; }
     button.success { background: #059669; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
     th, td { text-align: left; padding: 8px; border-bottom: 1px solid #334155; }
     th { color: #94a3b8; }
-    pre { background: #0f172a; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 0.82rem; color: #38bdf8; }
+    pre { background: #020617; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 0.78rem; color: #38bdf8; margin: 8px 0 0; }
+
+    /* Formatted Operation Result Panel */
+    .result-panel { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 14px; font-size: 0.88rem; }
+    .result-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+    .result-title { font-weight: 700; font-size: 0.95rem; color: #f8fafc; }
+    .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
+    .badge-pass { background: rgba(34, 197, 94, 0.18); color: #4ade80; border: 1px solid rgba(74, 222, 128, 0.4); }
+    .badge-warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.4); }
+    .badge-fail { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(248, 113, 113, 0.4); }
+    .badge-info { background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .summary-text { color: #cbd5e1; margin: 0 0 12px; line-height: 1.45; }
+
+    /* Mini Execution Timeline */
+    .timeline { background: #020617; border: 1px solid #1e293b; border-radius: 6px; padding: 10px; margin-bottom: 12px; }
+    .timeline-row { display: grid; grid-template-columns: 115px 1fr 70px; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 0.8rem; }
+    .timeline-row:last-child { margin-bottom: 0; }
+    .bar-track { position: relative; height: 14px; background: #1e293b; border-radius: 4px; overflow: hidden; }
+    .bar-fill { position: absolute; top: 0; bottom: 0; border-radius: 4px; }
+    .bar-t1 { background: #3b82f6; }
+    .bar-t2 { background: #10b981; }
+    .bar-err { background: #ef4444; }
+    .node-result-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-bottom: 10px; }
+    .node-result-item { background: #1e293b; border: 1px solid #334155; border-radius: 6px; padding: 8px 10px; }
+    details summary { cursor: pointer; color: #94a3b8; font-size: 0.8rem; margin-top: 8px; user-select: none; }
+    details summary:hover { color: #e2e8f0; }
   </style>
 </head>
 <body>
@@ -58,8 +84,10 @@
           <button class="warn" onclick="runCase(2)">Run Case #2 (W/R)</button>
           <button class="danger" onclick="runCase(3)">Run Case #3 (W/W)</button>
         </div>
-        <label>Last Operation Log</label>
-        <pre id="outputLog">Ready.</pre>
+        <label>Operation &amp; Simulation Output</label>
+        <div id="outputLog" class="result-panel">
+          <span style="color:#94a3b8;">Ready. Run a simulation or CRUD operation to inspect results.</span>
+        </div>
       </div>
 
       <div class="card">
@@ -131,9 +159,177 @@
   </div>
 
   <script>
-    const log = (data) => {
-      document.getElementById('outputLog').textContent = JSON.stringify(data, null, 2);
-    };
+    const esc = (str) => String(str ?? '').replace(/[&<>"']/g, (m) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[m]));
+
+    const rawToggle = (data) => `
+      <details>
+        <summary>View Raw JSON</summary>
+        <pre>${esc(JSON.stringify(data, null, 2))}</pre>
+      </details>
+    `;
+
+    function renderResult(data) {
+      const box = document.getElementById('outputLog');
+
+      if (!data || data.success === false) {
+        box.innerHTML = `
+          <div class="result-header">
+            <span class="result-title">Operation Failed</span>
+            <span class="badge badge-fail">ERROR</span>
+          </div>
+          <p class="summary-text" style="color:#f87171;">${esc(data?.error || 'Unknown error occurred.')}</p>
+          ${rawToggle(data)}
+        `;
+        return;
+      }
+
+      // 1. Concurrency Simulation Output (Cases #1, #2, #3)
+      if (data.case && Array.isArray(data.transactions)) {
+        const maxMs = Math.max(...data.transactions.map((t) => t.endMs || 1), 1);
+        const pills = [
+          `<span class="badge badge-info">Stop ID: ${esc(data.stop_id)}</span>`,
+          `<span class="badge badge-info">${esc(data.isolationLevel)}</span>`,
+          `<span class="badge badge-info">Nodes: ${(data.nodesInvolved || []).map(n => 'N' + n).join(' + ')}</span>`
+        ];
+
+        if (data.concurrentOverlap !== undefined) {
+          pills.push(`<span class="badge ${data.concurrentOverlap ? 'badge-pass' : 'badge-warn'}">Overlap: ${data.concurrentOverlap ? 'YES' : 'NO'}</span>`);
+        }
+        if (data.dirtyReadOccurred !== undefined) {
+          pills.push(`<span class="badge ${data.dirtyReadOccurred ? 'badge-warn' : 'badge-pass'}">Dirty Read: ${data.dirtyReadOccurred ? 'YES' : 'NO'}</span>`);
+        }
+        if (data.blockedUntilCommit !== undefined) {
+          pills.push(`<span class="badge ${data.blockedUntilCommit ? 'badge-info' : 'badge-pass'}">Blocked Until Commit: ${data.blockedUntilCommit ? 'YES' : 'NO'}</span>`);
+        }
+        if (data.serializedProperly !== undefined) {
+          pills.push(`<span class="badge ${data.serializedProperly ? 'badge-pass' : 'badge-fail'}">Serialized: ${data.serializedProperly ? 'YES' : 'NO'}</span>`);
+        }
+        if (data.noLostUpdate !== undefined) {
+          pills.push(`<span class="badge ${data.noLostUpdate ? 'badge-pass' : 'badge-fail'}">No Lost Update: ${data.noLostUpdate ? 'YES' : 'NO'}</span>`);
+        }
+        if (data.pendingReplicationCount !== undefined) {
+          pills.push(`<span class="badge ${data.pendingReplicationCount === 0 ? 'badge-pass' : 'badge-warn'}">Pending Queue: ${data.pendingReplicationCount}</span>`);
+        }
+
+        const timelineRows = data.transactions.map((tx, i) => {
+          const leftPct = Math.max(0, ((tx.startMs || 0) / maxMs) * 100);
+          const widthPct = Math.max(4, (((tx.endMs || 0) - (tx.startMs || 0)) / maxMs) * 100);
+          const barClass = tx.status === 'COMMITTED' ? (i === 0 ? 'bar-t1' : 'bar-t2') : 'bar-err';
+          return `
+            <div class="timeline-row">
+              <strong>${esc(tx.txId)}</strong>
+              <div class="bar-track">
+                <div class="bar-fill ${barClass}" style="left:${leftPct}%; width:${Math.min(widthPct, 100 - leftPct)}%;"></div>
+              </div>
+              <span style="color:#94a3b8; text-align:right;">${tx.startMs}–${tx.endMs}ms</span>
+            </div>
+          `;
+        }).join('');
+
+        const txTableRows = data.transactions.map((tx) => {
+          let detail = '';
+          if (tx.data) {
+            detail = `${esc(tx.data.station_name)} (${esc(tx.data.service_type)}, delay: ${tx.data.arrival_delay}m, v${tx.data.version})`;
+          } else if (tx.writtenDelay !== undefined) {
+            detail = `Wrote delay = ${tx.writtenDelay}m`;
+          } else if (tx.observedDelay !== undefined) {
+            detail = `Read delay = ${tx.observedDelay}m (v${tx.observedVersion})`;
+          } else if (tx.error) {
+            detail = `<span style="color:#f87171;">${esc(tx.error)}</span>`;
+          }
+
+          return `
+            <tr>
+              <td><strong>${esc(tx.txId)}</strong></td>
+              <td>${tx.nodeId ? 'Node ' + tx.nodeId : 'Node 1'}</td>
+              <td><span class="badge ${tx.status === 'COMMITTED' ? 'badge-pass' : 'badge-fail'}">${esc(tx.status)}</span></td>
+              <td>${tx.durationMs ?? ((tx.endMs || 0) - (tx.startMs || 0))} ms</td>
+              <td>${detail}</td>
+            </tr>
+          `;
+        }).join('');
+
+        const finalStateHtml = data.finalState ? `
+          <div class="node-result-grid" style="margin-top:10px;">
+            ${Object.entries(data.finalState).map(([k, v]) => `
+              <div class="node-result-item">
+                <div style="color:#94a3b8; font-size:0.75rem; text-transform:uppercase;">Final ${esc(k)}</div>
+                <div><strong>Delay: ${v?.arrival_delay ?? 'N/A'}m</strong> &nbsp;|&nbsp; Version: <strong>v${v?.version ?? 'N/A'}</strong></div>
+              </div>
+            `).join('')}
+          </div>
+        ` : '';
+
+        box.innerHTML = `
+          <div class="result-header">
+            <span class="result-title">${esc(data.case)}</span>
+            <span class="badge ${data.consistent ? 'badge-pass' : 'badge-fail'}">${data.consistent ? 'CONSISTENT' : 'DISCREPANCY'}</span>
+          </div>
+          <div class="pill-row">${pills.join('')}</div>
+          ${data.summary ? `<p class="summary-text">${esc(data.summary)}</p>` : ''}
+          <div class="timeline">${timelineRows}</div>
+          <table>
+            <thead>
+              <tr><th>Tx</th><th>Node</th><th>Status</th><th>Duration</th><th>Result / Data</th></tr>
+            </thead>
+            <tbody>${txTableRows}</tbody>
+          </table>
+          ${finalStateHtml}
+          ${rawToggle(data)}
+        `;
+        return;
+      }
+
+      // 2. Distributed CRUD Operation Output (INSERT / UPDATE / DELETE)
+      if (data.operation && data.results) {
+        const entries = Object.entries(data.results);
+        const allCommitted = entries.every(([, r]) => r.status === 'COMMITTED' || r.status === 'MIGRATED_DELETE');
+        const nodeCards = entries.map(([nodeKey, r]) => {
+          const isOk = r.status === 'COMMITTED' || r.status === 'MIGRATED_DELETE';
+          return `
+            <div class="node-result-item">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                <strong>Node ${esc(nodeKey)}</strong>
+                <span class="badge ${isOk ? 'badge-pass' : 'badge-warn'}">${esc(r.status)}</span>
+              </div>
+              ${r.error ? `<div style="color:#fbbf24; font-size:0.78rem;">${esc(r.error)}</div>` : `<div style="color:#94a3b8; font-size:0.78rem;">Transaction applied cleanly.</div>`}
+            </div>
+          `;
+        }).join('');
+
+        box.innerHTML = `
+          <div class="result-header">
+            <span class="result-title">Distributed ${esc(data.operation)} ${data.stop_id ? `(Stop #${esc(data.stop_id)})` : ''}</span>
+            <span class="badge ${allCommitted ? 'badge-pass' : 'badge-warn'}">${allCommitted ? 'ALL COMMITTED' : 'PARTIAL / QUEUED'}</span>
+          </div>
+          <div class="pill-row">
+            <span class="badge badge-info">${esc(data.isolationLevel || 'REPEATABLE READ')}</span>
+            <span class="badge badge-info">Delay: ${data.delayMs ?? 0} ms</span>
+          </div>
+          <div class="node-result-grid">${nodeCards}</div>
+          ${rawToggle(data)}
+        `;
+        return;
+      }
+
+      // 3. Recovery / Flush Queue Output
+      if (data.replayed !== undefined) {
+        box.innerHTML = `
+          <div class="result-header">
+            <span class="result-title">Replication Queue Recovery (Node ${esc(data.node)})</span>
+            <span class="badge ${data.replayed === data.totalPending ? 'badge-pass' : 'badge-warn'}">${data.replayed} / ${data.totalPending} REPLAYED</span>
+          </div>
+          <p class="summary-text">${data.totalPending === 0 ? 'No pending replication entries to flush.' : `Successfully replayed ${data.replayed} of ${data.totalPending} queued operations.`}</p>
+          ${rawToggle(data)}
+        `;
+        return;
+      }
+
+      // Fallback
+      box.innerHTML = rawToggle(data);
+    }
 
     async function loadStatus() {
       const res = await fetch('/api/status');
@@ -205,7 +401,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(getPayload())
       });
-      log(await res.json());
+      renderResult(await res.json());
       loadStatus();
       fetchStops();
     }
@@ -217,7 +413,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      log(await res.json());
+      renderResult(await res.json());
       loadStatus();
       fetchStops();
     }
@@ -226,18 +422,19 @@
       const id = document.getElementById('stopId').value;
       const isolation = encodeURIComponent(document.getElementById('isolationLevel').value);
       const res = await fetch(`/api/stops/${id}?isolation=${isolation}`, { method: 'DELETE' });
-      log(await res.json());
+      renderResult(await res.json());
       loadStatus();
       fetchStops();
     }
 
     async function triggerRecovery() {
       const res = await fetch('/api/recover', { method: 'POST' });
-      log(await res.json());
+      renderResult(await res.json());
       loadStatus();
     }
 
     async function runCase(num) {
+      document.getElementById('outputLog').innerHTML = `<span style="color:#38bdf8;">Running Case #${num} simulation...</span>`;
       const body = {
         stop_id: Number(document.getElementById('stopId').value) || undefined,
         isolationLevel: document.getElementById('isolationLevel').value,
@@ -248,7 +445,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
-      log(await res.json());
+      renderResult(await res.json());
       loadStatus();
       fetchStops();
     }
