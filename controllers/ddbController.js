@@ -1,4 +1,6 @@
-import { pools, currentNodeId } from '../config/db.js';
+import { pools } from '../config/db.js';
+
+const currentNodeId = Number(process.env.NODE_ID || process.env.CURRENT_NODE_ID || 1);
 
 // ============================================================================
 // SCHEMA & FRAGMENTATION CONFIGURATION
