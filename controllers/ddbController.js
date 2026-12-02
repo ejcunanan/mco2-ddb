@@ -1,12 +1,10 @@
-import { pools } from '../config/db.js';
-
-const currentNodeId = Number(process.env.NODE_ID || process.env.CURRENT_NODE_ID || 1);
+import { pools, CURRENT_NODE_ID } from '../config/db.js';
 
 // ============================================================================
 // SCHEMA & FRAGMENTATION CONFIGURATION
 // ============================================================================
 const TABLE_NAME = 'train_stops';
-const PK_COL = 'id';
+const PK_COL = 'stop_id';
 const FRAG_COL = 'service_date'; // < '2025-03-16' -> Node 2, >= '2025-03-16' -> Node 3
 const FRAG_SPLIT_VALUE = '2025-03-16';
 
@@ -120,7 +118,7 @@ export async function getClusterStatus(req, res) {
         nodes[id] = {
           nodeId: id,
           online: true,
-          isCurrent: Number(currentNodeId) === id,
+          isCurrent: Number(CURRENT_NODE_ID) === id,
           estimatedRows: meta[0]?.est_rows ?? 0,
           hasData: sample.length > 0,
         };
@@ -128,7 +126,7 @@ export async function getClusterStatus(req, res) {
         nodes[id] = {
           nodeId: id,
           online: false,
-          isCurrent: Number(currentNodeId) === id,
+          isCurrent: Number(CURRENT_NODE_ID) === id,
           estimatedRows: 0,
           error: err.message,
         };
@@ -148,7 +146,7 @@ export async function getClusterStatus(req, res) {
 
   return res.json({
     success: true,
-    activeNode: Number(currentNodeId),
+    activeNode: Number(CURRENT_NODE_ID),
     pendingQueue,
     nodes,
   });
@@ -160,7 +158,7 @@ export async function getClusterStatus(req, res) {
 export async function readStops(req, res) {
   try {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
-    const targetNode = parseInt(req.query.node, 10) || Number(currentNodeId) || 1;
+    const targetNode = parseInt(req.query.node, 10) || Number(CURRENT_NODE_ID) || 1;
 
     const [rows] = await pools[targetNode].query(
       `SELECT * FROM ${TABLE_NAME} LIMIT ?`,
@@ -347,9 +345,12 @@ export async function replayPendingQueue(req, res) {
       }
     }
 
-    return res.json({ success: true, totalPending: pending.length, replayed });
+    const result = { success: true, totalPending: pending.length, replayed };
+    if (res) return res.json(result);
+    return result;
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    if (res) return res.status(500).json({ success: false, error: err.message });
+    throw err;
   }
 }
 
