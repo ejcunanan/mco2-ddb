@@ -11,7 +11,8 @@ const dbConfigBase = {
   database: process.env.DB_NAME || 'mco2_ddb',
   waitForConnections: true,
   connectionLimit: 10,
-  connectTimeout: 3000
+  connectTimeout: 3000,
+  allowPublicKeyRetrieval: true
 };
 
 export const pools = {
