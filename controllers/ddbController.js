@@ -513,7 +513,6 @@ export async function simulateCase1(req, res) {
     return res.status(500).json({ success: false, error: err.message });
   }
 }
-
 // ============================================================================
 // 6. CASE #2: CONCURRENT WRITE + READ ON THE SAME DATA ITEM
 // ============================================================================
@@ -568,17 +567,20 @@ export async function simulateCase2(req, res) {
       const start = Date.now();
       let conn;
       try {
-        conn = await pools[1].getConnection();
+        // Read from the shard node (fragmentNodeId) when testing cross-node read, or Node 1 for local lock contention
+        const readerNodeId = req.body.crossNodeRead === false ? 1 : fragmentNodeId;
+        conn = await pools[readerNodeId].getConnection();
         await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
         await conn.beginTransaction();
         const [rows] = await conn.query(`SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? LIMIT 1`, [itemId]);
         await conn.commit();
         const end = Date.now();
-        return { txId: 'T2 (Reader)', nodeId: 1, status: 'COMMITTED', isolationLevel, observedDelay: rows[0]?.arrival_delay ?? null, observedVersion: rows[0]?.version ?? null, startMs: start - t0, endMs: end - t0, durationMs: end - start };
+        return { txId: 'T2 (Reader)', nodeId: readerNodeId, status: 'COMMITTED', isolationLevel, observedDelay: rows[0]?.arrival_delay ?? null, observedVersion: rows[0]?.version ?? null, startMs: start - t0, endMs: end - t0, durationMs: end - start };
       } catch (err) {
         if (conn) { try { await conn.rollback(); } catch (_) {} }
         const end = Date.now();
-        return { txId: 'T2 (Reader)', nodeId: 1, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
+        const readerNodeId = req.body.crossNodeRead === false ? 1 : fragmentNodeId;
+        return { txId: 'T2 (Reader)', nodeId: readerNodeId, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
       } finally {
         if (conn) conn.release();
       }
@@ -631,12 +633,12 @@ export async function simulateCase3(req, res) {
     const startVersion = Number(beforeRow.version ?? 1);
     const t0 = Date.now();
 
-    const runLockedWrite = async (txId, delayDelta, startOffset, holdDuration) => {
+    const runLockedWrite = async (txId, targetNodeId, delayDelta, startOffset, holdDuration) => {
       if (startOffset > 0) await sleep(startOffset);
       const start = Date.now();
       let conn;
       try {
-        conn = await pools[1].getConnection();
+        conn = await pools[targetNodeId].getConnection();
         await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
         await conn.beginTransaction();
         const [rows] = await conn.query(`SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`, [itemId]);
@@ -645,19 +647,19 @@ export async function simulateCase3(req, res) {
         if (holdDuration > 0) await sleep(holdDuration);
         await conn.commit();
         const end = Date.now();
-        return { txId, status: 'COMMITTED', isolationLevel, writtenDelay: nextDelay, startMs: start - t0, endMs: end - t0, durationMs: end - start };
+        return { txId, nodeId: targetNodeId, status: 'COMMITTED', isolationLevel, writtenDelay: nextDelay, startMs: start - t0, endMs: end - t0, durationMs: end - start };
       } catch (err) {
         if (conn) { try { await conn.rollback(); } catch (_) {} }
         const end = Date.now();
-        return { txId, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
+        return { txId, nodeId: targetNodeId, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
       } finally {
         if (conn) conn.release();
       }
     };
 
     const [t1Result, t2Result] = await Promise.all([
-      runLockedWrite('T1 (Writer 1: +3 min)', 3, 0, holdMs),
-      runLockedWrite('T2 (Writer 2: +7 min)', 7, 150, 0),
+      runLockedWrite('T1 (Writer 1: +3 min)', 1, 3, 0, holdMs),
+      runLockedWrite('T2 (Writer 2: +7 min)', 1, 7, 150, 0),
     ]);
 
     const [[finalNode1]] = await pools[1].query(`SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [itemId]);
