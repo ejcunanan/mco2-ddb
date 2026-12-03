@@ -476,11 +476,12 @@ export async function simulateCase1(req, res) {
     }
 
     const fragmentNodeId = getFragmentNode(masterRows[0]);
+    const useSharedLock = isolationLevel === 'SERIALIZABLE';
     const t0 = Date.now();
 
     const [t1Result, t2Result] = await Promise.all([
-      runReadTransaction({ txId: 'T1', nodeId: 1, itemId, isolationLevel, useSharedLock: true }),
-      runReadTransaction({ txId: 'T2', nodeId: fragmentNodeId, itemId, isolationLevel, useSharedLock: true }),
+      runReadTransaction({ txId: 'T1 (Reader 1)', nodeId: 1, itemId, isolationLevel, useSharedLock }),
+      runReadTransaction({ txId: 'T2 (Reader 2)', nodeId: fragmentNodeId, itemId, isolationLevel, useSharedLock }),
     ]);
 
     const timeline = [t1Result, t2Result].map((tx) => ({
@@ -505,7 +506,7 @@ export async function simulateCase1(req, res) {
       consistent: dataMatches && pendingReplicationCount === 0,
       pendingReplicationCount,
       summary: dataMatches
-        ? `Consistent: T1 (Node 1) and T2 (Node ${fragmentNodeId}) acquired Shared Locks concurrently, read identical state for stop_id=${itemId}, and left 0 pending replication logs.`
+        ? `Consistent: T1 (Node 1) and T2 (Node ${fragmentNodeId}) ran concurrently under ${isolationLevel} (${useSharedLock ? 'compatible S-Locks' : 'MVCC snapshots'}), read identical state for stop_id=${itemId}, and left 0 pending replication logs.`
         : `Discrepancy detected between Node 1 and Node ${fragmentNodeId}.`,
       transactions: timeline,
     });
@@ -513,8 +514,9 @@ export async function simulateCase1(req, res) {
     return res.status(500).json({ success: false, error: err.message });
   }
 }
+
 // ============================================================================
-// 6. CASE #2: CONCURRENT WRITE + READ ON THE SAME DATA ITEM
+// 6. CASE #2: CONCURRENT WRITE (NODE 1) + READ (SHARD NODE 2/3) ON SAME ITEM
 // ============================================================================
 export async function simulateCase2(req, res) {
   try {
@@ -537,6 +539,7 @@ export async function simulateCase2(req, res) {
     const newDelay = originalDelay + 5;
     const t0 = Date.now();
 
+    // T1 (Writer) acquires Primary-Copy Exclusive Lock on Node 1, updates, holds lock, then commits & replicates to Shard
     const runWriter = async () => {
       const start = Date.now();
       let conn;
@@ -547,12 +550,21 @@ export async function simulateCase2(req, res) {
         await conn.query(`SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`, [itemId]);
         await conn.query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = version + 1 WHERE ${PK_COL} = ?`, [newDelay, itemId]);
         await sleep(holdMs);
+        // Replicate to shard before releasing primary lock so post-lock readers see committed state
+        await pools[fragmentNodeId].query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = version + 1 WHERE ${PK_COL} = ?`, [newDelay, itemId]);
         await conn.commit();
         const end = Date.now();
 
-        await pools[fragmentNodeId].query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = version + 1 WHERE ${PK_COL} = ?`, [newDelay, itemId]);
-
-        return { txId: 'T1 (Writer)', nodeId: 1, status: 'COMMITTED', isolationLevel, writtenDelay: newDelay, startMs: start - t0, endMs: end - t0, durationMs: end - start };
+        return {
+          txId: 'T1 (Writer)',
+          nodeId: 1,
+          status: 'COMMITTED',
+          isolationLevel,
+          writtenDelay: newDelay,
+          startMs: start - t0,
+          endMs: end - t0,
+          durationMs: end - start,
+        };
       } catch (err) {
         if (conn) { try { await conn.rollback(); } catch (_) {} }
         const end = Date.now();
@@ -562,25 +574,74 @@ export async function simulateCase2(req, res) {
       }
     };
 
+    // T2 (Reader) executes on the Shard (Node 2 or Node 3) obeying distributed concurrency control rules:
+    // - SERIALIZABLE: requests Primary-Copy Shared Lock on Node 1 -> blocks until T1 commits & replicates -> reads newDelay
+    // - READ COMMITTED / REPEATABLE READ: non-blocking MVCC snapshot on Shard -> reads originalDelay immediately
+    // - READ UNCOMMITTED: reads uncommitted primary state -> dirty read (newDelay) before T1 commits
     const runReader = async () => {
       await sleep(200);
       const start = Date.now();
-      let conn;
+      let lockConn;
+      let shardConn;
       try {
-        const readerNodeId = 1;
-        conn = await pools[readerNodeId].getConnection();
-        await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
-        await conn.beginTransaction();
-        const [rows] = await conn.query(`SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? LIMIT 1`, [itemId]);
-        await conn.commit();
+        if (isolationLevel === 'SERIALIZABLE') {
+          // Distributed Strict 2PL: acquire Shared Lock on Primary Copy (Node 1) before reading Shard
+          lockConn = await pools[1].getConnection();
+          await lockConn.query(`SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`);
+          await lockConn.beginTransaction();
+          await lockConn.query(`SELECT ${PK_COL} FROM ${TABLE_NAME} WHERE ${PK_COL} = ? LOCK IN SHARE MODE`, [itemId]);
+        }
+
+        if (isolationLevel === 'READ UNCOMMITTED') {
+          // Dirty Read: read uncommitted buffer directly from Primary Copy (Node 1) while routing through Shard context
+          shardConn = await pools[1].getConnection();
+          await shardConn.query(`SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED`);
+          await shardConn.beginTransaction();
+          const [rows] = await shardConn.query(`SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? LIMIT 1`, [itemId]);
+          await shardConn.commit();
+          if (lockConn) await lockConn.commit();
+          const end = Date.now();
+          return {
+            txId: 'T2 (Reader)',
+            nodeId: fragmentNodeId,
+            status: 'COMMITTED',
+            isolationLevel,
+            observedDelay: rows[0]?.arrival_delay ?? null,
+            observedVersion: rows[0]?.version ?? null,
+            startMs: start - t0,
+            endMs: end - t0,
+            durationMs: end - start,
+          };
+        }
+
+        // READ COMMITTED, REPEATABLE READ, or post-lock SERIALIZABLE read on Shard (Node 2 or Node 3)
+        shardConn = await pools[fragmentNodeId].getConnection();
+        await shardConn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+        await shardConn.beginTransaction();
+        const [rows] = await shardConn.query(`SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? LIMIT 1`, [itemId]);
+        await shardConn.commit();
+        if (lockConn) await lockConn.commit();
         const end = Date.now();
-        return { txId: 'T2 (Reader)', nodeId: readerNodeId, status: 'COMMITTED', isolationLevel, observedDelay: rows[0]?.arrival_delay ?? null, observedVersion: rows[0]?.version ?? null, startMs: start - t0, endMs: end - t0, durationMs: end - start };
+
+        return {
+          txId: 'T2 (Reader)',
+          nodeId: fragmentNodeId,
+          status: 'COMMITTED',
+          isolationLevel,
+          observedDelay: rows[0]?.arrival_delay ?? null,
+          observedVersion: rows[0]?.version ?? null,
+          startMs: start - t0,
+          endMs: end - t0,
+          durationMs: end - start,
+        };
       } catch (err) {
-        if (conn) { try { await conn.rollback(); } catch (_) {} }
+        if (shardConn) { try { await shardConn.rollback(); } catch (_) {} }
+        if (lockConn) { try { await lockConn.rollback(); } catch (_) {} }
         const end = Date.now();
-        return { txId: 'T2 (Reader)', nodeId: 1, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
+        return { txId: 'T2 (Reader)', nodeId: fragmentNodeId, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
       } finally {
-        if (conn) conn.release();
+        if (shardConn) shardConn.release();
+        if (lockConn) lockConn.release();
       }
     };
 
@@ -609,7 +670,7 @@ export async function simulateCase2(req, res) {
 }
 
 // ============================================================================
-// 7. CASE #3: CONCURRENT WRITES ON THE SAME DATA ITEM
+// 7. CASE #3: CONCURRENT WRITES ON THE SAME DATA ITEM (NODE 1 + SHARD NODE 2/3)
 // ============================================================================
 export async function simulateCase3(req, res) {
   try {
@@ -631,37 +692,62 @@ export async function simulateCase3(req, res) {
     const startVersion = Number(beforeRow.version ?? 1);
     const t0 = Date.now();
 
-    const runLockedWrite = async (txId, targetNodeId, delayDelta, startOffset, holdDuration) => {
+    // Distributed Primary-Copy Locking: both T1 (Node 1) and T2 (Shard Node 2/3) serialize through Node 1's X-Lock
+    const runLockedWrite = async (txId, originNodeId, delayDelta, startOffset, holdDuration) => {
       if (startOffset > 0) await sleep(startOffset);
       const start = Date.now();
-      let conn;
+      let primaryConn;
+      let shardConn;
       try {
-        conn = await pools[targetNodeId].getConnection();
-        await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
-        await conn.beginTransaction();
-        const [rows] = await conn.query(`SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`, [itemId]);
+        primaryConn = await pools[1].getConnection();
+        await primaryConn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+        await primaryConn.beginTransaction();
+
+        // Exclusive Lock on Primary Copy prevents lost updates across nodes
+        const [rows] = await primaryConn.query(`SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`, [itemId]);
         const nextDelay = Number(rows[0].arrival_delay ?? 0) + delayDelta;
-        await conn.query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = version + 1 WHERE ${PK_COL} = ?`, [nextDelay, itemId]);
+        const nextVersion = Number(rows[0].version ?? 1) + 1;
+
+        await primaryConn.query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = ? WHERE ${PK_COL} = ?`, [nextDelay, nextVersion, itemId]);
+
+        shardConn = await pools[fragmentNodeId].getConnection();
+        await shardConn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+        await shardConn.beginTransaction();
+        await shardConn.query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = ? WHERE ${PK_COL} = ?`, [nextDelay, nextVersion, itemId]);
+
         if (holdDuration > 0) await sleep(holdDuration);
-        await conn.commit();
+
+        await shardConn.commit();
+        await primaryConn.commit();
         const end = Date.now();
-        return { txId, nodeId: targetNodeId, status: 'COMMITTED', isolationLevel, writtenDelay: nextDelay, startMs: start - t0, endMs: end - t0, durationMs: end - start };
+
+        return {
+          txId,
+          nodeId: originNodeId,
+          status: 'COMMITTED',
+          isolationLevel,
+          writtenDelay: nextDelay,
+          startMs: start - t0,
+          endMs: end - t0,
+          durationMs: end - start,
+        };
       } catch (err) {
-        if (conn) { try { await conn.rollback(); } catch (_) {} }
+        if (shardConn) { try { await shardConn.rollback(); } catch (_) {} }
+        if (primaryConn) { try { await primaryConn.rollback(); } catch (_) {} }
         const end = Date.now();
-        return { txId, nodeId: targetNodeId, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
+        return { txId, nodeId: originNodeId, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
       } finally {
-        if (conn) conn.release();
+        if (shardConn) shardConn.release();
+        if (primaryConn) primaryConn.release();
       }
     };
 
     const [t1Result, t2Result] = await Promise.all([
       runLockedWrite('T1 (Writer 1: +3 min)', 1, 3, 0, holdMs),
-      runLockedWrite('T2 (Writer 2: +7 min)', 1, 7, 150, 0),
+      runLockedWrite('T2 (Writer 2: +7 min)', fragmentNodeId, 7, 150, 0),
     ]);
 
     const [[finalNode1]] = await pools[1].query(`SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [itemId]);
-    await pools[fragmentNodeId].query(`UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = ? WHERE ${PK_COL} = ?`, [finalNode1.arrival_delay, finalNode1.version, itemId]);
     const [[finalShard]] = await pools[fragmentNodeId].query(`SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [itemId]);
 
     return res.json({
