@@ -567,8 +567,7 @@ export async function simulateCase2(req, res) {
       const start = Date.now();
       let conn;
       try {
-        // Read from the shard node (fragmentNodeId) when testing cross-node read, or Node 1 for local lock contention
-        const readerNodeId = req.body.crossNodeRead === false ? 1 : fragmentNodeId;
+        const readerNodeId = 1;
         conn = await pools[readerNodeId].getConnection();
         await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
         await conn.beginTransaction();
@@ -579,8 +578,7 @@ export async function simulateCase2(req, res) {
       } catch (err) {
         if (conn) { try { await conn.rollback(); } catch (_) {} }
         const end = Date.now();
-        const readerNodeId = req.body.crossNodeRead === false ? 1 : fragmentNodeId;
-        return { txId: 'T2 (Reader)', nodeId: readerNodeId, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
+        return { txId: 'T2 (Reader)', nodeId: 1, status: 'ABORTED', error: err.message, startMs: start - t0, endMs: end - t0 };
       } finally {
         if (conn) conn.release();
       }
