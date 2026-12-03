@@ -18,10 +18,14 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/api', apiRoutes);
 
-setInterval(() => {
-  replayPendingQueue().catch(() => {});
-}, 5000);
+if (!process.env.VERCEL) {
+  setInterval(() => {
+    replayPendingQueue().catch(() => {});
+  }, 5000);
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`[Node ${CURRENT_NODE_ID}] DDB Server listening on http://0.0.0.0:${PORT}`);
-});
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[Node ${CURRENT_NODE_ID}] DDB Server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+export default app;
