@@ -732,3 +732,23 @@ export async function simulateConcurrency(req, res) {
 
   return res.status(400).json({ success: false, error: 'Invalid caseType.' });
 }
+
+export async function simulateCase1(req, res) {
+  req.body = { ...req.body, caseType: 'CASE_1_CONCURRENT_READS' };
+  return simulateConcurrency(req, res);
+}
+
+export async function simulateCase2(req, res) {
+  req.body = { ...req.body, caseType: 'CASE_2_READ_WRITE_CONFLICT' };
+  return simulateConcurrency(req, res);
+}
+
+export async function simulateCase3(req, res) {
+  req.body = { ...req.body, caseType: 'CASE_3_CONCURRENT_WRITES' };
+  return simulateConcurrency(req, res);
+}
+
+export async function simulateCase4(req, res) {
+  req.body = { ...req.body, caseType: 'CASE_4_PHANTOM_READ' };
+  return simulateConcurrency(req, res);
+}
