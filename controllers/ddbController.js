@@ -186,30 +186,33 @@ export async function createStop(req, res) {
   const values = [record.stop_id, record.service_date, record.service_type, record.station_name, record.arrival_delay, record.version];
 
   const results = {};
-  for (const nodeId of targets) {
-    let conn;
-    try {
-      conn = await pools[nodeId].getConnection();
-      await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
-      await conn.beginTransaction();
-      await conn.query(sql, values);
-      await sleep(delayMs);
-      await conn.commit();
-      results[nodeId] = { status: 'COMMITTED' };
-    } catch (err) {
-      if (conn) {
-        try { await conn.rollback(); } catch (_) {}
+  await Promise.all(
+    targets.map(async (nodeId) => {
+      let conn;
+      try {
+        conn = await pools[nodeId].getConnection();
+        await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+        await conn.beginTransaction();
+        await conn.query(sql, values);
+        await sleep(delayMs);
+        await conn.commit();
+        results[nodeId] = { status: 'COMMITTED' };
+      } catch (err) {
+        if (conn) {
+          try { await conn.rollback(); } catch (_) {}
+        }
+        const queuedOn = await queueReplication(nodeId, 'INSERT', record, fragmentNode);
+        results[nodeId] = { status: 'QUEUED', queuedOn, error: err.message };
+      } finally {
+        if (conn) conn.release();
       }
-      const queuedOn = await queueReplication(nodeId, 'INSERT', record, fragmentNode);
-      results[nodeId] = { status: 'QUEUED', queuedOn, error: err.message };
-    } finally {
-      if (conn) conn.release();
-    }
-  }
+    })
+  );
 
   return res.json({
     success: true,
     operation: 'INSERT',
+    stop_id: record.stop_id,
     isolationLevel,
     delayMs: Number(delayMs || 0),
     targets,
@@ -260,48 +263,50 @@ export async function updateStop(req, res) {
                WHERE ${PK_COL} = ?`;
   const values = [cleanDate, service_type, station_name, Number(arrival_delay ?? 0), id];
 
-  for (const nodeId of targets) {
-    let conn;
-    try {
-      conn = await pools[nodeId].getConnection();
-      await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
-      await conn.beginTransaction();
+  await Promise.all(
+    targets.map(async (nodeId) => {
+      let conn;
+      try {
+        conn = await pools[nodeId].getConnection();
+        await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+        await conn.beginTransaction();
 
-      const [locked] = await conn.query(`SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`, [id]);
-      if (locked.length === 0 && nodeId === newShard && oldShard && oldShard !== newShard) {
-        await conn.query(
-          `INSERT INTO ${TABLE_NAME} (stop_id, service_date, service_type, station_name, arrival_delay, version)
-           VALUES (?, ?, ?, ?, ?, 1)`,
-          [id, cleanDate, service_type, station_name, Number(arrival_delay ?? 0)]
+        const [locked] = await conn.query(`SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`, [id]);
+        if (locked.length === 0 && nodeId === newShard && oldShard && oldShard !== newShard) {
+          await conn.query(
+            `INSERT INTO ${TABLE_NAME} (stop_id, service_date, service_type, station_name, arrival_delay, version)
+             VALUES (?, ?, ?, ?, ?, 1)`,
+            [id, cleanDate, service_type, station_name, Number(arrival_delay ?? 0)]
+          );
+        } else {
+          await conn.query(sql, values);
+        }
+
+        await sleep(delayMs);
+        await conn.commit();
+        results[nodeId] = { status: 'COMMITTED' };
+      } catch (err) {
+        if (conn) {
+          try { await conn.rollback(); } catch (_) {}
+        }
+        const queuedOn = await queueReplication(
+          nodeId,
+          'UPDATE',
+          {
+            stop_id: id,
+            service_date: cleanDate,
+            service_type,
+            station_name,
+            arrival_delay: Number(arrival_delay ?? 0),
+          },
+          newShard
         );
-      } else {
-        await conn.query(sql, values);
+        results[nodeId] = { status: 'QUEUED', queuedOn, error: err.message };
+      } finally {
+        if (conn) conn.release();
       }
-
-      await sleep(delayMs);
-      await conn.commit();
-      results[nodeId] = { status: 'COMMITTED' };
-    } catch (err) {
-      if (conn) {
-        try { await conn.rollback(); } catch (_) {}
-      }
-      const queuedOn = await queueReplication(
-        nodeId,
-        'UPDATE',
-        {
-          stop_id: id,
-          service_date: cleanDate,
-          service_type,
-          station_name,
-          arrival_delay: Number(arrival_delay ?? 0),
-        },
-        newShard
-      );
-      results[nodeId] = { status: 'QUEUED', queuedOn, error: err.message };
-    } finally {
-      if (conn) conn.release();
-    }
-  }
+    })
+  );
 
   return res.json({
     success: true,
@@ -339,25 +344,27 @@ export async function deleteStop(req, res) {
   const targets = [1, fragmentNode];
   const results = {};
 
-  for (const nodeId of targets) {
-    let conn;
-    try {
-      conn = await pools[nodeId].getConnection();
-      await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
-      await conn.beginTransaction();
-      await conn.query(`DELETE FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [id]);
-      await conn.commit();
-      results[nodeId] = { status: 'COMMITTED' };
-    } catch (err) {
-      if (conn) {
-        try { await conn.rollback(); } catch (_) {}
+  await Promise.all(
+    targets.map(async (nodeId) => {
+      let conn;
+      try {
+        conn = await pools[nodeId].getConnection();
+        await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+        await conn.beginTransaction();
+        await conn.query(`DELETE FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [id]);
+        await conn.commit();
+        results[nodeId] = { status: 'COMMITTED' };
+      } catch (err) {
+        if (conn) {
+          try { await conn.rollback(); } catch (_) {}
+        }
+        const queuedOn = await queueReplication(nodeId, 'DELETE', { stop_id: id }, fragmentNode);
+        results[nodeId] = { status: 'QUEUED', queuedOn, error: err.message };
+      } finally {
+        if (conn) conn.release();
       }
-      const queuedOn = await queueReplication(nodeId, 'DELETE', { stop_id: id }, fragmentNode);
-      results[nodeId] = { status: 'QUEUED', queuedOn, error: err.message };
-    } finally {
-      if (conn) conn.release();
-    }
-  }
+    })
+  );
 
   return res.json({
     success: true,
@@ -368,7 +375,6 @@ export async function deleteStop(req, res) {
     results,
   });
 }
-
 // ============================================================================
 // 4. REPLICATION QUEUE RECOVERY (Background Worker + /api/recover)
 // ============================================================================
