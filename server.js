@@ -19,8 +19,15 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use('/api', apiRoutes);
 
 if (!process.env.VERCEL) {
-  setInterval(() => {
-    replayPendingQueue().catch(() => {});
+  setInterval(async () => {
+    try {
+      const result = await replayPendingQueue();
+      if (result.replayed > 0) {
+        console.log(`[Node ${CURRENT_NODE_ID} Recovery] Replayed ${result.replayed} pending write(s).`);
+      }
+    } catch (err) {
+      console.error(`[Node ${CURRENT_NODE_ID} Recovery Error]`, err.message);
+    }
   }, 5000);
 
   app.listen(PORT, '0.0.0.0', () => {
