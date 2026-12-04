@@ -25,16 +25,26 @@ function sleep(ms) {
   return safeMs > 0 ? new Promise((resolve) => setTimeout(resolve, safeMs)) : Promise.resolve();
 }
 
-async function queueReplication(targetNodeId, operation, payload) {
-  try {
-    await pools[CURRENT_NODE_ID].query(
-      `INSERT INTO replication_queue (target_node, operation, payload, status)
-       VALUES (?, ?, ?, 'PENDING')`,
-      [targetNodeId, operation, JSON.stringify(payload)]
-    );
-  } catch (err) {
-    console.error(`Failed to queue replication for Node ${targetNodeId}:`, err.message);
+aasync function queueReplication(targetNodeId, operation, payload, sourceNodeId = CURRENT_NODE_ID) {
+  const queueHostId = Number(targetNodeId) === 1 ? Number(sourceNodeId) : 1;
+  const candidates = Array.from(new Set([queueHostId, Number(sourceNodeId), 1, 2, 3])).filter(
+    (id) => id !== Number(targetNodeId)
+  );
+
+  for (const hostId of candidates) {
+    try {
+      await pools[hostId].query(
+        `INSERT INTO replication_queue (target_node, operation, payload, status)
+         VALUES (?, ?, ?, 'PENDING')`,
+        [targetNodeId, operation, JSON.stringify(payload)]
+      );
+      return hostId;
+    } catch (_) {
+      // Try next surviving node
+    }
   }
+  console.error(`No surviving node available to queue replication for Node ${targetNodeId}`);
+  return null;
 }
 
 async function runReadTransaction({ txId, nodeId, itemId, isolationLevel, useSharedLock = true }) {
@@ -406,48 +416,55 @@ export async function deleteStop(req, res) {
 // 4. REPLICATION QUEUE RECOVERY (Background Worker + /api/recover)
 // ============================================================================
 export async function replayPendingQueue(req, res) {
-  try {
-    const [pending] = await pools[CURRENT_NODE_ID].query(
-      `SELECT * FROM replication_queue WHERE status = 'PENDING' ORDER BY id ASC LIMIT 100`
-    );
+  let totalPending = 0;
+  let replayed = 0;
+  const perNode = {};
 
-    let replayed = 0;
-    for (const item of pending) {
-      const payload = typeof item.payload === 'string' ? JSON.parse(item.payload) : item.payload;
-      const target = item.target_node;
+  for (const hostId of [1, 2, 3]) {
+    try {
+      const [pending] = await pools[hostId].query(
+        `SELECT * FROM replication_queue WHERE status = 'PENDING' ORDER BY id ASC LIMIT 100`
+      );
+      totalPending += pending.length;
+      perNode[hostId] = { pending: pending.length, replayed: 0 };
 
-      try {
-        if (item.operation === 'INSERT') {
-          await pools[target].query(
-            `INSERT IGNORE INTO ${TABLE_NAME} (stop_id, service_date, service_type, station_name, arrival_delay, version)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-            [payload.stop_id, payload.service_date, payload.service_type, payload.station_name, payload.arrival_delay ?? 0, payload.version ?? 1]
-          );
-        } else if (item.operation === 'UPDATE') {
-          await pools[target].query(
-            `UPDATE ${TABLE_NAME}
-             SET service_date = ?, service_type = ?, station_name = ?, arrival_delay = ?, version = version + 1
-             WHERE ${PK_COL} = ?`,
-            [payload.service_date, payload.service_type, payload.station_name, payload.arrival_delay ?? 0, payload.stop_id]
-          );
-        } else if (item.operation === 'DELETE') {
-          await pools[target].query(`DELETE FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [payload.stop_id]);
+      for (const item of pending) {
+        const payload = typeof item.payload === 'string' ? JSON.parse(item.payload) : item.payload;
+        const target = Number(item.target_node);
+
+        try {
+          if (item.operation === 'INSERT') {
+            await pools[target].query(
+              `INSERT IGNORE INTO ${TABLE_NAME} (stop_id, service_date, service_type, station_name, arrival_delay, version)
+               VALUES (?, ?, ?, ?, ?, ?)`,
+              [payload.stop_id, payload.service_date, payload.service_type, payload.station_name, payload.arrival_delay ?? 0, payload.version ?? 1]
+            );
+          } else if (item.operation === 'UPDATE') {
+            await pools[target].query(
+              `UPDATE ${TABLE_NAME}
+               SET service_date = ?, service_type = ?, station_name = ?, arrival_delay = ?, version = version + 1
+               WHERE ${PK_COL} = ?`,
+              [payload.service_date, payload.service_type, payload.station_name, payload.arrival_delay ?? 0, payload.stop_id]
+            );
+          } else if (item.operation === 'DELETE') {
+            await pools[target].query(`DELETE FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [payload.stop_id]);
+          }
+
+          await pools[hostId].query(`UPDATE replication_queue SET status = 'APPLIED' WHERE id = ?`, [item.id]);
+          replayed += 1;
+          perNode[hostId].replayed += 1;
+        } catch (_) {
+          // Target node still offline
         }
-
-        await pools[CURRENT_NODE_ID].query(`UPDATE replication_queue SET status = 'APPLIED' WHERE id = ?`, [item.id]);
-        replayed += 1;
-      } catch (_) {
-        // Target node still unreachable
       }
+    } catch (_) {
+      perNode[hostId] = { offline: true };
     }
-
-    const result = { success: true, node: CURRENT_NODE_ID, totalPending: pending.length, replayed };
-    if (res) return res.json(result);
-    return result;
-  } catch (err) {
-    if (res) return res.status(500).json({ success: false, error: err.message });
-    throw err;
   }
+
+  const result = { success: true, totalPending, replayed, perNode };
+  if (res) return res.json(result);
+  return result;
 }
 
 // ============================================================================
