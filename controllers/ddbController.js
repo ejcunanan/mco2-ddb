@@ -518,6 +518,10 @@ export async function simulateConcurrency(req, res) {
     let conn1;
     let initialDelay = null;
     let writtenDelay = null;
+    let resolveXLock;
+    const xLockAcquired = new Promise((resolve) => {
+      resolveXLock = resolve;
+    });
 
     const tx1Promise = (async () => {
       const tStart = Date.now();
@@ -538,6 +542,10 @@ export async function simulateConcurrency(req, res) {
           `UPDATE ${TABLE_NAME} SET arrival_delay = arrival_delay + 5, version = version + 1 WHERE ${PK_COL} = ?`,
           [id]
         );
+
+        // Signal that T1 now holds the Exclusive (X) lock and has written the uncommitted +5 value
+        resolveXLock();
+
         await sleep(1200);
         await conn1.commit();
 
@@ -556,6 +564,7 @@ export async function simulateConcurrency(req, res) {
           durationMs: Date.now() - tStart,
         };
       } catch (err) {
+        resolveXLock();
         if (conn1) try { await conn1.rollback(); } catch (_) {}
         return {
           txId: 'T1 (Writer)',
@@ -571,7 +580,10 @@ export async function simulateConcurrency(req, res) {
       }
     })();
 
-    await sleep(150);
+    // Wait until T1 actually holds the X-lock on MySQL before starting T2
+    await xLockAcquired;
+    await sleep(100);
+
     const useSharedLock = isolationLevel === 'SERIALIZABLE';
     const tx2Raw = await runReadTransaction({
       txId: 'T2 (Reader)',
@@ -610,7 +622,7 @@ export async function simulateConcurrency(req, res) {
       ],
     });
   }
-
+  
   if (caseType === 'CASE_3_CONCURRENT_WRITES') {
     const startBase = Date.now();
     const runWriter = async (txId, delayBeforeStart, holdMs, delta) => {
