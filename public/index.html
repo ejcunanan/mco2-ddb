@@ -3,455 +3,937 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MCO2 Distributed Database Control Panel</title>
+  <title>MCO2 Distributed Database System</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 24px; }
-    h1, h2 { margin-top: 0; }
-    .container { max-width: 1200px; margin: 0 auto; display: grid; gap: 20px; }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 18px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
-    .status-box { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 12px; }
-    .online { color: #4ade80; font-weight: 700; }
-    .offline { color: #f87171; font-weight: 700; }
-    label { display: block; font-size: 0.85rem; color: #94a3b8; margin-bottom: 4px; }
-    input, select, button { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; margin-bottom: 10px; }
-    button { background: #2563eb; border: none; font-weight: 600; cursor: pointer; }
-    button:hover { background: #1d4ed8; }
-    button.warn { background: #d97706; }
-    button.danger { background: #dc2626; }
-    button.success { background: #059669; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #334155; }
-    th { color: #94a3b8; }
-    pre { background: #020617; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 0.78rem; color: #38bdf8; margin: 8px 0 0; }
+    :root {
+      --bg: #0b1120;
+      --panel: #131c31;
+      --panel-alt: #0f172a;
+      --border: #24324d;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --blue: #3b82f6;
+      --blue-hover: #2563eb;
+      --amber: #f59e0b;
+      --amber-hover: #d97706;
+      --red: #ef4444;
+      --red-hover: #dc2626;
+      --green: #10b981;
+      --green-bg: rgba(16, 185, 129, 0.14);
+      --amber-bg: rgba(245, 158, 11, 0.15);
+      --red-bg: rgba(239, 68, 68, 0.15);
+      --blue-bg: rgba(59, 130, 246, 0.15);
+    }
 
-    /* Formatted Operation Result Panel */
-    .result-panel { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 14px; font-size: 0.88rem; }
-    .result-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
-    .result-title { font-weight: 700; font-size: 0.95rem; color: #f8fafc; }
-    .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
-    .badge-pass { background: rgba(34, 197, 94, 0.18); color: #4ade80; border: 1px solid rgba(74, 222, 128, 0.4); }
-    .badge-warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.4); }
-    .badge-fail { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(248, 113, 113, 0.4); }
-    .badge-info { background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
-    .pill-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-    .summary-text { color: #cbd5e1; margin: 0 0 12px; line-height: 1.45; }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
 
-    /* Mini Execution Timeline */
-    .timeline { background: #020617; border: 1px solid #1e293b; border-radius: 6px; padding: 10px; margin-bottom: 12px; }
-    .timeline-row { display: grid; grid-template-columns: 115px 1fr 70px; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 0.8rem; }
-    .timeline-row:last-child { margin-bottom: 0; }
-    .bar-track { position: relative; height: 14px; background: #1e293b; border-radius: 4px; overflow: hidden; }
-    .bar-fill { position: absolute; top: 0; bottom: 0; border-radius: 4px; }
-    .bar-t1 { background: #3b82f6; }
-    .bar-t2 { background: #10b981; }
-    .bar-err { background: #ef4444; }
-    .node-result-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-bottom: 10px; }
-    .node-result-item { background: #1e293b; border: 1px solid #334155; border-radius: 6px; padding: 8px 10px; }
-    details summary { cursor: pointer; color: #94a3b8; font-size: 0.8rem; margin-top: 8px; user-select: none; }
-    details summary:hover { color: #e2e8f0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 22px;
+    }
+
+    header h1 {
+      font-size: 1.35rem;
+      font-weight: 700;
+    }
+
+    header p {
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .header-actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .queue-pill {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+
+    .queue-pill span {
+      color: var(--amber);
+      font-weight: 700;
+    }
+
+    .nodes-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 16px;
+    }
+
+    .node-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .node-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .node-title {
+      font-weight: 700;
+      font-size: 1rem;
+    }
+
+    .node-sub {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .node-metrics {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 6px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      font-size: 0.88rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+
+    .badge-online, .badge-committed {
+      background: var(--green-bg);
+      color: var(--green);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+
+    .badge-queued {
+      background: var(--amber-bg);
+      color: var(--amber);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+
+    .badge-offline, .badge-aborted {
+      background: var(--red-bg);
+      color: var(--red);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+    }
+
+    .badge-info {
+      background: var(--blue-bg);
+      color: #60a5fa;
+      border: 1px solid rgba(59, 130, 246, 0.35);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 20px;
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .panel h2 {
+      font-size: 1.15rem;
+      font-weight: 700;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    .full-width {
+      grid-column: 1 / -1;
+    }
+
+    label {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-bottom: 5px;
+      font-weight: 500;
+    }
+
+    input, select {
+      width: 100%;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      outline: none;
+    }
+
+    input:focus, select:focus {
+      border-color: var(--blue);
+    }
+
+    .btn-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+
+    button {
+      border: none;
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-size: 0.85rem;
+      font-weight: 700;
+      cursor: pointer;
+      color: #fff;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-blue { background: var(--blue); }
+    .btn-blue:hover:not(:disabled) { background: var(--blue-hover); }
+
+    .btn-amber { background: var(--amber); color: #0b1120; }
+    .btn-amber:hover:not(:disabled) { background: var(--amber-hover); }
+
+    .btn-red { background: var(--red); }
+    .btn-red:hover:not(:disabled) { background: var(--red-hover); }
+
+    .btn-green { background: var(--green); color: #0b1120; }
+    .btn-green:hover:not(:disabled) { background: #059669; }
+
+    .btn-slate { background: #334155; }
+    .btn-slate:hover:not(:disabled) { background: #475569; }
+
+    /* Formatted Operation & Simulation Output Box */
+    .output-box {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .output-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .output-title {
+      font-weight: 700;
+      font-size: 0.92rem;
+    }
+
+    .output-summary {
+      font-size: 0.85rem;
+      color: #cbd5e1;
+    }
+
+    .node-result-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .node-result-item {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 0.84rem;
+    }
+
+    .node-result-meta {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    details.raw-json {
+      margin-top: 4px;
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+    }
+
+    details.raw-json summary {
+      cursor: pointer;
+      font-size: 0.8rem;
+      color: var(--muted);
+      user-select: none;
+    }
+
+    details.raw-json pre {
+      margin-top: 8px;
+      background: #070b14;
+      padding: 10px;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      color: #93c5fd;
+      overflow-x: auto;
+      max-height: 220px;
+    }
+
+    .query-bar {
+      display: grid;
+      grid-template-columns: 2fr 1.5fr 0.7fr auto;
+      gap: 10px;
+    }
+
+    .query-meta {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.8rem;
+    }
+
+    tr:hover td {
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    tr.clickable-row {
+      cursor: pointer;
+    }
+
+    @media (max-width: 768px) {
+      .grid-2, .form-grid, .query-bar {
+        grid-template-columns: 1fr;
+      }
+    }
   </style>
 </head>
 <body>
   <div class="container">
-    <div class="card">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <h1>MCO2 Distributed Database — <span id="nodeBanner">Loading...</span></h1>
-        <div style="display:flex; gap:10px; width:340px;">
-          <button onclick="loadStatus()">Refresh Status</button>
-          <button class="success" onclick="triggerRecovery()">Flush Queue</button>
+    <header>
+      <div>
+        <h1>MCO2 Distributed Database System</h1>
+        <p>Central Replica (Node 1) + Horizontal Fragmentation (Node 2: Intercity | Node 3: Other Services)</p>
+      </div>
+      <div class="header-actions">
+        <div class="queue-pill">Cluster Pending Queue: <span id="globalPendingQueue">0</span></div>
+        <button class="btn-green" id="btnRecover" onclick="triggerRecovery()">Replay Pending Queue</button>
+        <button class="btn-slate" onclick="loadStatus()">Refresh Status</button>
+      </div>
+    </header>
+
+    <!-- Cluster Node Health Cards -->
+    <section class="nodes-grid">
+      <div class="node-card" id="card-node-1">
+        <div class="node-top">
+          <div>
+            <div class="node-title">Node 1 — Central Replica (Hera)</div>
+            <div class="node-sub">All Train Stops (Master Copy)</div>
+          </div>
+          <span class="badge badge-info" id="status-node-1">CHECKING</span>
+        </div>
+        <div class="node-metrics">
+          <span>Rows: <strong id="rows-node-1">—</strong></span>
+          <span>Local Queue: <strong id="queue-node-1">0</strong></span>
         </div>
       </div>
-      <div class="grid-3" id="nodeCards"></div>
-    </div>
 
-    <div class="grid-2">
-      <div class="card">
+      <div class="node-card" id="card-node-2">
+        <div class="node-top">
+          <div>
+            <div class="node-title">Node 2 — Shard A</div>
+            <div class="node-sub">Fragment: service_type = 'Intercity'</div>
+          </div>
+          <span class="badge badge-info" id="status-node-2">CHECKING</span>
+        </div>
+        <div class="node-metrics">
+          <span>Rows: <strong id="rows-node-2">—</strong></span>
+          <span>Local Queue: <strong id="queue-node-2">0</strong></span>
+        </div>
+      </div>
+
+      <div class="node-card" id="card-node-3">
+        <div class="node-top">
+          <div>
+            <div class="node-title">Node 3 — Shard B</div>
+            <div class="node-sub">Fragment: service_type != 'Intercity'</div>
+          </div>
+          <span class="badge badge-info" id="status-node-3">CHECKING</span>
+        </div>
+        <div class="node-metrics">
+          <span>Rows: <strong id="rows-node-3">—</strong></span>
+          <span>Local Queue: <strong id="queue-node-3">0</strong></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Controls -->
+    <section class="grid-2">
+      <!-- Left: Concurrency & Output -->
+      <div class="panel">
         <h2>Transaction &amp; Concurrency Controls</h2>
-        <label>SQL Transaction Isolation Level</label>
-        <select id="isolationLevel">
-          <option value="READ UNCOMMITTED">READ UNCOMMITTED</option>
-          <option value="READ COMMITTED">READ COMMITTED</option>
-          <option value="REPEATABLE READ" selected>REPEATABLE READ</option>
-          <option value="SERIALIZABLE">SERIALIZABLE</option>
-        </select>
-        <label>Simulated Lock Hold Delay (ms — for concurrency/locking demos)</label>
-        <input type="number" id="delayMs" value="1500" min="0" max="15000" step="500" />
-        <label>Automated Concurrency Simulations (uses Stop ID &amp; Isolation above)</label>
-        <div class="grid-3">
-          <button onclick="runCase(1)">Run Case #1 (R/R)</button>
-          <button class="warn" onclick="runCase(2)">Run Case #2 (W/R)</button>
-          <button class="danger" onclick="runCase(3)">Run Case #3 (W/W)</button>
+
+        <div>
+          <label for="isolationLevel">SQL Transaction Isolation Level</label>
+          <select id="isolationLevel">
+            <option value="READ UNCOMMITTED">READ UNCOMMITTED</option>
+            <option value="READ COMMITTED">READ COMMITTED</option>
+            <option value="REPEATABLE READ" selected>REPEATABLE READ</option>
+            <option value="SERIALIZABLE">SERIALIZABLE</option>
+          </select>
         </div>
-        <label>Operation &amp; Simulation Output</label>
-        <div id="outputLog" class="result-panel">
-          <span style="color:#94a3b8;">Ready. Run a simulation or CRUD operation to inspect results.</span>
+
+        <div>
+          <label for="delayMs">Simulated Lock Hold Delay (ms — for concurrency/locking demos)</label>
+          <input type="number" id="delayMs" value="1500" min="0" max="15000" />
+        </div>
+
+        <div>
+          <label>Automated Concurrency Simulations (uses Stop ID &amp; Isolation above)</label>
+          <div class="btn-row">
+            <button class="btn-blue" onclick="runSimulation('case1')">Run Case #1 (R/R)</button>
+            <button class="btn-amber" onclick="runSimulation('case2')">Run Case #2 (W/R)</button>
+            <button class="btn-red" onclick="runSimulation('case3')">Run Case #3 (W/W)</button>
+          </div>
+        </div>
+
+        <div>
+          <label>Operation &amp; Simulation Output</label>
+          <div class="output-box" id="formattedOutput">
+            <div class="output-header">
+              <span class="output-title">Ready</span>
+              <span class="badge badge-info">IDLE</span>
+            </div>
+            <div class="output-summary">
+              Execute an INSERT, UPDATE, DELETE, Recovery Replay, or Concurrency Simulation to inspect live node outcomes.
+            </div>
+            <details class="raw-json">
+              <summary>View Raw JSON</summary>
+              <pre id="rawJsonOutput">{}</pre>
+            </details>
+          </div>
         </div>
       </div>
 
-      <div class="card">
+      <!-- Right: Distributed CRUD Form -->
+      <div class="panel">
         <h2>Insert / Update Train Stop (Distributed Write)</h2>
-        <div class="grid-2">
+
+        <div class="form-grid">
           <div>
-            <label>Stop ID (Primary Key)</label>
-            <input type="number" id="stopId" placeholder="e.g. 9999991" />
+            <label for="stopId">Stop ID (Primary Key)</label>
+            <input type="number" id="stopId" placeholder="e.g., 999101" />
           </div>
+
           <div>
-            <label>Service Date</label>
-            <input type="date" id="serviceDate" value="2021-03-01" />
+            <label for="serviceDate">Service Date</label>
+            <input type="date" id="serviceDate" value="2026-12-05" />
           </div>
-        </div>
-        <div class="grid-2">
+
           <div>
-            <label>Service Type (Routes to Node 2 vs Node 3)</label>
+            <label for="serviceType">Service Type (Routes to Node 2 vs Node 3)</label>
             <select id="serviceType">
               <option value="Intercity">Intercity (Node 1 + Node 2)</option>
               <option value="Sprinter">Sprinter (Node 1 + Node 3)</option>
               <option value="Stoptrein">Stoptrein (Node 1 + Node 3)</option>
-              <option value="ICE International">ICE International (Node 1 + Node 3)</option>
+              <option value="Sneltrein">Sneltrein (Node 1 + Node 3)</option>
             </select>
           </div>
+
           <div>
-            <label>Arrival Delay (minutes)</label>
+            <label for="arrivalDelay">Arrival Delay (minutes)</label>
             <input type="number" id="arrivalDelay" value="0" />
           </div>
+
+          <div class="full-width">
+            <label for="stationName">Station Name</label>
+            <input type="text" id="stationName" placeholder="e.g., Amsterdam Centraal" />
+          </div>
         </div>
-        <label>Station Name</label>
-        <input type="text" id="stationName" placeholder="e.g. Amsterdam Centraal" />
-        <div class="grid-3">
-          <button onclick="createRecord()">INSERT</button>
-          <button class="warn" onclick="updateRecord()">UPDATE</button>
-          <button class="danger" onclick="deleteRecord()">DELETE</button>
+
+        <div class="btn-row" style="margin-top: 4px;">
+          <button class="btn-blue" onclick="handleWrite('POST')">INSERT</button>
+          <button class="btn-amber" onclick="handleWrite('PUT')">UPDATE</button>
+          <button class="btn-red" onclick="handleDelete()">DELETE</button>
         </div>
       </div>
-    </div>
+    </section>
 
-    <div class="card">
+    <!-- Bottom: Distributed SELECT Table -->
+    <section class="panel">
       <h2>Query Distributed Records (SELECT)</h2>
-      <div style="display:grid; grid-template-columns: 1fr 1fr 120px 140px; gap:10px;">
+
+      <div class="query-bar">
         <input type="text" id="filterStation" placeholder="Filter by station name..." />
-        <select id="filterType">
+        <select id="filterServiceType">
           <option value="">All Service Types</option>
           <option value="Intercity">Intercity</option>
           <option value="Sprinter">Sprinter</option>
           <option value="Stoptrein">Stoptrein</option>
-          <option value="ICE International">ICE International</option>
+          <option value="Sneltrein">Sneltrein</option>
         </select>
         <input type="number" id="filterLimit" value="25" min="1" max="500" />
-        <button onclick="fetchStops()">Run SELECT</button>
+        <button class="btn-blue" onclick="fetchStops()">Run SELECT</button>
       </div>
-      <p id="readMeta" style="color:#94a3b8; font-size:0.85rem;"></p>
-      <table>
-        <thead>
-          <tr>
-            <th>Stop ID</th>
-            <th>Date</th>
-            <th>Service Type</th>
-            <th>Station</th>
-            <th>Delay</th>
-            <th>Version</th>
-          </tr>
-        </thead>
-        <tbody id="stopsTable"></tbody>
-      </table>
-    </div>
+
+      <div class="query-meta" id="queryMeta">Loading records...</div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Stop ID</th>
+              <th>Date</th>
+              <th>Service Type</th>
+              <th>Station</th>
+              <th>Delay</th>
+              <th>Version</th>
+            </tr>
+          </thead>
+          <tbody id="stopsTableBody"></tbody>
+        </table>
+      </div>
+    </section>
   </div>
 
   <script>
-    const esc = (str) => String(str ?? '').replace(/[&<>"']/g, (m) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[m]));
+    const NODE_NAMES = {
+      1: 'Node 1 (Central Replica)',
+      2: 'Node 2 (Intercity Shard)',
+      3: 'Node 3 (Other Services Shard)',
+    };
 
-    const rawToggle = (data) => `
-      <details>
-        <summary>View Raw JSON</summary>
-        <pre>${esc(JSON.stringify(data, null, 2))}</pre>
-      </details>
-    `;
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
 
-    function renderResult(data) {
-      const box = document.getElementById('outputLog');
+    function renderFormattedOutput(data) {
+      const container = document.getElementById('formattedOutput');
+      const rawJson = JSON.stringify(data, null, 2);
 
+      // Error payload
       if (!data || data.success === false) {
-        box.innerHTML = `
-          <div class="result-header">
-            <span class="result-title">Operation Failed</span>
-            <span class="badge badge-fail">ERROR</span>
+        container.innerHTML = `
+          <div class="output-header">
+            <span class="output-title">Operation Failed</span>
+            <span class="badge badge-aborted">ERROR</span>
           </div>
-          <p class="summary-text" style="color:#f87171;">${esc(data?.error || 'Unknown error occurred.')}</p>
-          ${rawToggle(data)}
+          <div class="output-summary">${escapeHtml(data?.error || 'Unknown error occurred.')}</div>
+          <details class="raw-json" open>
+            <summary>View Raw JSON</summary>
+            <pre>${escapeHtml(rawJson)}</pre>
+          </details>
         `;
         return;
       }
 
-      // 1. Concurrency Simulation Output (Cases #1, #2, #3)
-      if (data.case && Array.isArray(data.transactions)) {
-        const maxMs = Math.max(...data.transactions.map((t) => t.endMs || 1), 1);
-        const pills = [
-          `<span class="badge badge-info">Stop ID: ${esc(data.stop_id)}</span>`,
-          `<span class="badge badge-info">${esc(data.isolationLevel)}</span>`,
-          `<span class="badge badge-info">Nodes: ${(data.nodesInvolved || []).map(n => 'N' + n).join(' + ')}</span>`
-        ];
-
-        if (data.concurrentOverlap !== undefined) {
-          pills.push(`<span class="badge ${data.concurrentOverlap ? 'badge-pass' : 'badge-warn'}">Overlap: ${data.concurrentOverlap ? 'YES' : 'NO'}</span>`);
-        }
-        if (data.dirtyReadOccurred !== undefined) {
-          pills.push(`<span class="badge ${data.dirtyReadOccurred ? 'badge-warn' : 'badge-pass'}">Dirty Read: ${data.dirtyReadOccurred ? 'YES' : 'NO'}</span>`);
-        }
-        if (data.blockedUntilCommit !== undefined) {
-          pills.push(`<span class="badge ${data.blockedUntilCommit ? 'badge-info' : 'badge-pass'}">Blocked Until Commit: ${data.blockedUntilCommit ? 'YES' : 'NO'}</span>`);
-        }
-        if (data.serializedProperly !== undefined) {
-          pills.push(`<span class="badge ${data.serializedProperly ? 'badge-pass' : 'badge-fail'}">Serialized: ${data.serializedProperly ? 'YES' : 'NO'}</span>`);
-        }
-        if (data.noLostUpdate !== undefined) {
-          pills.push(`<span class="badge ${data.noLostUpdate ? 'badge-pass' : 'badge-fail'}">No Lost Update: ${data.noLostUpdate ? 'YES' : 'NO'}</span>`);
-        }
-        if (data.pendingReplicationCount !== undefined) {
-          pills.push(`<span class="badge ${data.pendingReplicationCount === 0 ? 'badge-pass' : 'badge-warn'}">Pending Queue: ${data.pendingReplicationCount}</span>`);
-        }
-
-        const timelineRows = data.transactions.map((tx, i) => {
-          const leftPct = Math.max(0, ((tx.startMs || 0) / maxMs) * 100);
-          const widthPct = Math.max(4, (((tx.endMs || 0) - (tx.startMs || 0)) / maxMs) * 100);
-          const barClass = tx.status === 'COMMITTED' ? (i === 0 ? 'bar-t1' : 'bar-t2') : 'bar-err';
-          return `
-            <div class="timeline-row">
-              <strong>${esc(tx.txId)}</strong>
-              <div class="bar-track">
-                <div class="bar-fill ${barClass}" style="left:${leftPct}%; width:${Math.min(widthPct, 100 - leftPct)}%;"></div>
-              </div>
-              <span style="color:#94a3b8; text-align:right;">${tx.startMs}–${tx.endMs}ms</span>
-            </div>
-          `;
-        }).join('');
-
-        const txTableRows = data.transactions.map((tx) => {
-          let detail = '';
-          if (tx.data) {
-            detail = `${esc(tx.data.station_name)} (${esc(tx.data.service_type)}, delay: ${tx.data.arrival_delay}m, v${tx.data.version})`;
-          } else if (tx.writtenDelay !== undefined) {
-            detail = `Wrote delay = ${tx.writtenDelay}m`;
-          } else if (tx.observedDelay !== undefined) {
-            detail = `Read delay = ${tx.observedDelay}m (v${tx.observedVersion})`;
-          } else if (tx.error) {
-            detail = `<span style="color:#f87171;">${esc(tx.error)}</span>`;
-          }
-
-          return `
-            <tr>
-              <td><strong>${esc(tx.txId)}</strong></td>
-              <td>${tx.nodeId ? 'Node ' + tx.nodeId : 'Node 1'}</td>
-              <td><span class="badge ${tx.status === 'COMMITTED' ? 'badge-pass' : 'badge-fail'}">${esc(tx.status)}</span></td>
-              <td>${tx.durationMs ?? ((tx.endMs || 0) - (tx.startMs || 0))} ms</td>
-              <td>${detail}</td>
-            </tr>
-          `;
-        }).join('');
-
-        const finalStateHtml = data.finalState ? `
-          <div class="node-result-grid" style="margin-top:10px;">
-            ${Object.entries(data.finalState).map(([k, v]) => `
-              <div class="node-result-item">
-                <div style="color:#94a3b8; font-size:0.75rem; text-transform:uppercase;">Final ${esc(k)}</div>
-                <div><strong>Delay: ${v?.arrival_delay ?? 'N/A'}m</strong> &nbsp;|&nbsp; Version: <strong>v${v?.version ?? 'N/A'}</strong></div>
-              </div>
-            `).join('')}
-          </div>
-        ` : '';
-
-        box.innerHTML = `
-          <div class="result-header">
-            <span class="result-title">${esc(data.case)}</span>
-            <span class="badge ${data.consistent ? 'badge-pass' : 'badge-fail'}">${data.consistent ? 'CONSISTENT' : 'DISCREPANCY'}</span>
-          </div>
-          <div class="pill-row">${pills.join('')}</div>
-          ${data.summary ? `<p class="summary-text">${esc(data.summary)}</p>` : ''}
-          <div class="timeline">${timelineRows}</div>
-          <table>
-            <thead>
-              <tr><th>Tx</th><th>Node</th><th>Status</th><th>Duration</th><th>Result / Data</th></tr>
-            </thead>
-            <tbody>${txTableRows}</tbody>
-          </table>
-          ${finalStateHtml}
-          ${rawToggle(data)}
-        `;
-        return;
-      }
-
-      // 2. Distributed CRUD Operation Output (INSERT / UPDATE / DELETE)
+      // 1. Distributed Write (INSERT / UPDATE / DELETE)
       if (data.operation && data.results) {
         const entries = Object.entries(data.results);
-        const allCommitted = entries.every(([, r]) => r.status === 'COMMITTED' || r.status === 'MIGRATED_DELETE');
-        const nodeCards = entries.map(([nodeKey, r]) => {
-          const isOk = r.status === 'COMMITTED' || r.status === 'MIGRATED_DELETE';
-          return `
-            <div class="node-result-item">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <strong>Node ${esc(nodeKey)}</strong>
-                <span class="badge ${isOk ? 'badge-pass' : 'badge-warn'}">${esc(r.status)}</span>
-              </div>
-              ${r.error ? `<div style="color:#fbbf24; font-size:0.78rem;">${esc(r.error)}</div>` : `<div style="color:#94a3b8; font-size:0.78rem;">Transaction applied cleanly.</div>`}
-            </div>
-          `;
-        }).join('');
+        const hasQueued = entries.some(([, r]) => String(r.status).includes('QUEUED'));
+        const overallBadge = hasQueued
+          ? `<span class="badge badge-queued">PARTIAL COMMIT • QUEUED FOR RECOVERY</span>`
+          : `<span class="badge badge-committed">ALL TARGETS COMMITTED</span>`;
 
-        box.innerHTML = `
-          <div class="result-header">
-            <span class="result-title">Distributed ${esc(data.operation)} ${data.stop_id ? `(Stop #${esc(data.stop_id)})` : ''}</span>
-            <span class="badge ${allCommitted ? 'badge-pass' : 'badge-warn'}">${allCommitted ? 'ALL COMMITTED' : 'PARTIAL / QUEUED'}</span>
+        const rowsHtml = entries
+          .map(([key, info]) => {
+            const nodeLabel = NODE_NAMES[key] || key.replace('oldShard_', 'Migrated From Node ');
+            const isQueued = String(info.status).includes('QUEUED');
+            const badgeClass = isQueued ? 'badge-queued' : 'badge-committed';
+            const detailText = isQueued
+              ? `Saved to replication_queue on Node ${info.queuedOn ?? '?'} — Reason: ${info.error || 'Target node unreachable'}`
+              : `Committed synchronously under ${data.isolationLevel}`;
+
+            return `
+              <div class="node-result-item">
+                <div>
+                  <strong>${escapeHtml(nodeLabel)}</strong>
+                  <div class="node-result-meta">${escapeHtml(detailText)}</div>
+                </div>
+                <span class="badge ${badgeClass}">${escapeHtml(info.status)}</span>
+              </div>
+            `;
+          })
+          .join('');
+
+        container.innerHTML = `
+          <div class="output-header">
+            <span class="output-title">${escapeHtml(data.operation)} Operation ${data.stop_id ? `(Stop #${escapeHtml(data.stop_id)})` : ''}</span>
+            ${overallBadge}
           </div>
-          <div class="pill-row">
-            <span class="badge badge-info">${esc(data.isolationLevel || 'REPEATABLE READ')}</span>
-            <span class="badge badge-info">Delay: ${data.delayMs ?? 0} ms</span>
+          <div class="output-summary">
+            Isolation: <strong>${escapeHtml(data.isolationLevel)}</strong> • Hold Delay: <strong>${escapeHtml(data.delayMs ?? 0)} ms</strong>
           </div>
-          <div class="node-result-grid">${nodeCards}</div>
-          ${rawToggle(data)}
+          <div class="node-result-list">${rowsHtml}</div>
+          <details class="raw-json">
+            <summary>View Raw JSON</summary>
+            <pre>${escapeHtml(rawJson)}</pre>
+          </details>
         `;
         return;
       }
 
-      // 3. Recovery / Flush Queue Output
-      if (data.replayed !== undefined) {
-        box.innerHTML = `
-          <div class="result-header">
-            <span class="result-title">Replication Queue Recovery (Node ${esc(data.node)})</span>
-            <span class="badge ${data.replayed === data.totalPending ? 'badge-pass' : 'badge-warn'}">${data.replayed} / ${data.totalPending} REPLAYED</span>
+      // 2. Replication Queue Recovery (/api/recover)
+      if (typeof data.replayed === 'number') {
+        const hasErrors = Array.isArray(data.errors) && data.errors.length > 0;
+        const badge = hasErrors
+          ? `<span class="badge badge-queued">PARTIAL REPLAY</span>`
+          : data.replayed > 0
+          ? `<span class="badge badge-committed">REPLAYED ${data.replayed} WRITE(S)</span>`
+          : `<span class="badge badge-info">QUEUE CLEAN</span>`;
+
+        const errorHtml = hasErrors
+          ? data.errors
+              .map(
+                (e) => `
+              <div class="node-result-item">
+                <div>
+                  <strong>Queue Item #${escapeHtml(e.itemId)} → Node ${escapeHtml(e.target)}</strong>
+                  <div class="node-result-meta">Still pending on Node ${escapeHtml(e.hostId)}: ${escapeHtml(e.error)}</div>
+                </div>
+                <span class="badge badge-queued">PENDING</span>
+              </div>`
+              )
+              .join('')
+          : '';
+
+        container.innerHTML = `
+          <div class="output-header">
+            <span class="output-title">Replication Queue Recovery</span>
+            ${badge}
           </div>
-          <p class="summary-text">${data.totalPending === 0 ? 'No pending replication entries to flush.' : `Successfully replayed ${data.replayed} of ${data.totalPending} queued operations.`}</p>
-          ${rawToggle(data)}
+          <div class="output-summary">
+            Found <strong>${data.totalPending}</strong> pending item(s) across cluster • Applied <strong>${data.replayed}</strong> item(s).
+          </div>
+          ${errorHtml ? `<div class="node-result-list">${errorHtml}</div>` : ''}
+          <details class="raw-json">
+            <summary>View Raw JSON</summary>
+            <pre>${escapeHtml(rawJson)}</pre>
+          </details>
+        `;
+        return;
+      }
+
+      // 3. Concurrency Simulation (Cases 1-4)
+      if (data.caseType && Array.isArray(data.transactions)) {
+        const txHtml = data.transactions
+          .map((tx) => {
+            const ok = tx.status === 'COMMITTED';
+            const badgeClass = ok ? 'badge-committed' : 'badge-aborted';
+            const lockInfo = tx.lockType ? ` • ${tx.lockType}` : '';
+            const timing =
+              typeof tx.durationMs === 'number'
+                ? `Start +${tx.startOffsetMs}ms → End +${tx.endOffsetMs}ms (${tx.durationMs}ms)`
+                : '';
+            const extra = tx.error
+              ? `Error: ${tx.error}`
+              : typeof tx.firstCount === 'number'
+              ? `1st Scan: ${tx.firstCount} rows | 2nd Scan: ${tx.secondCount} rows`
+              : tx.data
+              ? `Station: ${tx.data.station_name} | Delay: ${tx.data.arrival_delay}m | v${tx.data.version}`
+              : '';
+
+            return `
+              <div class="node-result-item">
+                <div>
+                  <strong>${escapeHtml(tx.txId)}</strong> <span style="color:var(--muted);font-size:0.78rem;">(Node ${escapeHtml(tx.nodeId)}${escapeHtml(lockInfo)})</span>
+                  <div class="node-result-meta">${escapeHtml(timing)}${extra ? ` • ${escapeHtml(extra)}` : ''}</div>
+                </div>
+                <span class="badge ${badgeClass}">${escapeHtml(tx.status)}</span>
+              </div>
+            `;
+          })
+          .join('');
+
+        container.innerHTML = `
+          <div class="output-header">
+            <span class="output-title">${escapeHtml(data.caseType.replaceAll('_', ' '))}</span>
+            <span class="badge badge-info">${escapeHtml(data.isolationLevel)}</span>
+          </div>
+          <div class="output-summary">${escapeHtml(data.summary || '')}</div>
+          <div class="node-result-list">${txHtml}</div>
+          <details class="raw-json">
+            <summary>View Raw JSON</summary>
+            <pre>${escapeHtml(rawJson)}</pre>
+          </details>
         `;
         return;
       }
 
       // Fallback
-      box.innerHTML = rawToggle(data);
+      container.innerHTML = `
+        <div class="output-header">
+          <span class="output-title">Response Received</span>
+          <span class="badge badge-committed">OK</span>
+        </div>
+        <details class="raw-json" open>
+          <summary>View Raw JSON</summary>
+          <pre>${escapeHtml(rawJson)}</pre>
+        </details>
+      `;
     }
 
     async function loadStatus() {
-      const res = await fetch('/api/status');
-      const data = await res.json();
-      const names = { 1: 'Node 1 (Central Replica - Hera)', 2: 'Node 2 (Intercity Shard - Artemis)', 3: 'Node 3 (Non-Intercity Shard - Athena)' };
-      document.getElementById('nodeBanner').textContent = names[data.currentNode] || `Node ${data.currentNode}`;
-      const container = document.getElementById('nodeCards');
-      container.innerHTML = [1, 2, 3].map(id => {
-        const n = data.nodes[id];
-        return `
-          <div class="status-box">
-            <div><strong>${names[id]}</strong></div>
-            <div class="${n.online ? 'online' : 'offline'}">${n.online ? 'ONLINE' : 'OFFLINE (' + n.error + ')'}</div>
-            <div>Rows: ${n.online ? n.rowCount.toLocaleString() : 'N/A'}</div>
-            ${id === data.currentNode ? `<div>Local Pending Queue: <strong>${data.localPendingQueue}</strong></div>` : ''}
-          </div>
-        `;
-      }).join('');
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        if (!data.success) return;
+
+        document.getElementById('globalPendingQueue').textContent = data.localPendingQueue ?? 0;
+
+        [1, 2, 3].forEach((id) => {
+          const info = data.nodes?.[id];
+          const badge = document.getElementById(`status-node-${id}`);
+          const rowsEl = document.getElementById(`rows-node-${id}`);
+          const queueEl = document.getElementById(`queue-node-${id}`);
+
+          if (info && info.online) {
+            badge.textContent = 'ONLINE';
+            badge.className = 'badge badge-online';
+            rowsEl.textContent = Number(info.rowCount).toLocaleString();
+            queueEl.textContent = info.pendingQueue ?? 0;
+          } else {
+            badge.textContent = 'OFFLINE';
+            badge.className = 'badge badge-offline';
+            rowsEl.textContent = '0 (Unreachable)';
+            queueEl.textContent = '—';
+          }
+        });
+      } catch (err) {
+        console.error('Status check failed:', err);
+      }
     }
 
     async function fetchStops() {
+      const station = document.getElementById('filterStation').value.trim();
+      const serviceType = document.getElementById('filterServiceType').value;
+      const limit = document.getElementById('filterLimit').value || 25;
       const isolation = document.getElementById('isolationLevel').value;
-      const station = document.getElementById('filterStation').value;
-      const service_type = document.getElementById('filterType').value;
-      const limit = document.getElementById('filterLimit').value;
+
       const params = new URLSearchParams({ isolation, limit });
-      if (station) params.set('station', station);
-      if (service_type) params.set('service_type', service_type);
+      if (station) params.append('station', station);
+      if (serviceType) params.append('service_type', serviceType);
 
-      const res = await fetch(`/api/stops?${params}`);
-      const data = await res.json();
-      document.getElementById('readMeta').textContent = `Served by Node ${data.sourceNode} | Isolation: ${data.isolationLevel} | Returned: ${data.count} rows`;
-      const tbody = document.getElementById('stopsTable');
-      tbody.innerHTML = (data.rows || []).map(r => `
-        <tr onclick="fillForm(${r.stop_id}, '${String(r.service_date).slice(0,10)}', '${r.service_type.replace(/'/g, "\\'")}', '${r.station_name.replace(/'/g, "\\'")}', ${r.arrival_delay})" style="cursor:pointer;">
-          <td>${r.stop_id}</td>
-          <td>${String(r.service_date).slice(0,10)}</td>
-          <td>${r.service_type}</td>
-          <td>${r.station_name}</td>
-          <td>${r.arrival_delay}</td>
-          <td>${r.version}</td>
-        </tr>
-      `).join('');
+      const metaEl = document.getElementById('queryMeta');
+      const tbody = document.getElementById('stopsTableBody');
+      metaEl.textContent = 'Querying distributed nodes...';
+
+      try {
+        const res = await fetch(`/api/stops?${params.toString()}`);
+        const data = await res.json();
+
+        if (!data.success) {
+          metaEl.textContent = `Query error: ${data.error}`;
+          return;
+        }
+
+        metaEl.textContent = `Served by Node ${data.sourceNode} | Isolation: ${data.isolationLevel} | Returned: ${data.count} rows`;
+
+        tbody.innerHTML = data.rows
+          .map((row) => {
+            const cleanDate = String(row.service_date || '').slice(0, 10);
+            return `
+              <tr class="clickable-row" onclick='populateForm(${JSON.stringify(row).replace(/'/g, "&#39;")})'>
+                <td>${escapeHtml(row.stop_id)}</td>
+                <td>${escapeHtml(cleanDate)}</td>
+                <td>${escapeHtml(row.service_type)}</td>
+                <td>${escapeHtml(row.station_name)}</td>
+                <td>${escapeHtml(row.arrival_delay)}</td>
+                <td>${escapeHtml(row.version)}</td>
+              </tr>
+            `;
+          })
+          .join('');
+      } catch (err) {
+        metaEl.textContent = `Network error: ${err.message}`;
+      }
     }
 
-    function fillForm(id, date, type, station, delay) {
-      document.getElementById('stopId').value = id;
-      document.getElementById('serviceDate').value = date;
-      document.getElementById('serviceType').value = type;
-      document.getElementById('stationName').value = station;
-      document.getElementById('arrivalDelay').value = delay;
+    function populateForm(row) {
+      document.getElementById('stopId').value = row.stop_id;
+      document.getElementById('serviceDate').value = String(row.service_date || '').slice(0, 10);
+      document.getElementById('serviceType').value = row.service_type;
+      document.getElementById('stationName').value = row.station_name;
+      document.getElementById('arrivalDelay').value = row.arrival_delay;
     }
 
-    function getPayload() {
-      return {
-        stop_id: Number(document.getElementById('stopId').value),
-        service_date: document.getElementById('serviceDate').value,
-        service_type: document.getElementById('serviceType').value,
-        station_name: document.getElementById('stationName').value,
-        arrival_delay: Number(document.getElementById('arrivalDelay').value),
-        isolation: document.getElementById('isolationLevel').value,
-        delayMs: Number(document.getElementById('delayMs').value)
-      };
+    async function handleWrite(method) {
+      const stop_id = document.getElementById('stopId').value.trim();
+      const service_date = document.getElementById('serviceDate').value;
+      const service_type = document.getElementById('serviceType').value;
+      const station_name = document.getElementById('stationName').value.trim();
+      const arrival_delay = document.getElementById('arrivalDelay').value;
+      const isolation = document.getElementById('isolationLevel').value;
+      const delayMs = document.getElementById('delayMs').value;
+
+      if (!stop_id || !service_date || !station_name) {
+        renderFormattedOutput({ success: false, error: 'Please fill in Stop ID, Service Date, and Station Name.' });
+        return;
+      }
+
+      const url = method === 'POST' ? '/api/stops' : `/api/stops/${encodeURIComponent(stop_id)}`;
+      try {
+        const res = await fetch(url, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            stop_id: Number(stop_id),
+            service_date,
+            service_type,
+            station_name,
+            arrival_delay: Number(arrival_delay || 0),
+            isolation,
+            delayMs: Number(delayMs || 0),
+          }),
+        });
+        const data = await res.json();
+        renderFormattedOutput(data);
+        await Promise.all([loadStatus(), fetchStops()]);
+      } catch (err) {
+        renderFormattedOutput({ success: false, error: err.message });
+      }
     }
 
-    async function createRecord() {
-      const res = await fetch('/api/stops', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(getPayload())
-      });
-      renderResult(await res.json());
-      loadStatus();
-      fetchStops();
-    }
+    async function handleDelete() {
+      const stop_id = document.getElementById('stopId').value.trim();
+      const isolation = document.getElementById('isolationLevel').value;
 
-    async function updateRecord() {
-      const payload = getPayload();
-      const res = await fetch(`/api/stops/${payload.stop_id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      renderResult(await res.json());
-      loadStatus();
-      fetchStops();
-    }
+      if (!stop_id) {
+        renderFormattedOutput({ success: false, error: 'Enter a Stop ID to delete.' });
+        return;
+      }
 
-    async function deleteRecord() {
-      const id = document.getElementById('stopId').value;
-      const isolation = encodeURIComponent(document.getElementById('isolationLevel').value);
-      const res = await fetch(`/api/stops/${id}?isolation=${isolation}`, { method: 'DELETE' });
-      renderResult(await res.json());
-      loadStatus();
-      fetchStops();
+      try {
+        const res = await fetch(`/api/stops/${encodeURIComponent(stop_id)}?isolation=${encodeURIComponent(isolation)}`, {
+          method: 'DELETE',
+        });
+        const data = await res.json();
+        renderFormattedOutput(data);
+        await Promise.all([loadStatus(), fetchStops()]);
+      } catch (err) {
+        renderFormattedOutput({ success: false, error: err.message });
+      }
     }
 
     async function triggerRecovery() {
-      const res = await fetch('/api/recover', { method: 'POST' });
-      renderResult(await res.json());
-      loadStatus();
+      const btn = document.getElementById('btnRecover');
+      btn.disabled = true;
+      btn.textContent = 'Replaying...';
+      try {
+        const res = await fetch('/api/recover', { method: 'POST' });
+        const data = await res.json();
+        renderFormattedOutput(data);
+        await Promise.all([loadStatus(), fetchStops()]);
+      } catch (err) {
+        renderFormattedOutput({ success: false, error: err.message });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Replay Pending Queue';
+      }
     }
 
-    async function runCase(num) {
-      document.getElementById('outputLog').innerHTML = `<span style="color:#38bdf8;">Running Case #${num} simulation...</span>`;
-      const body = {
-        stop_id: Number(document.getElementById('stopId').value) || undefined,
-        isolationLevel: document.getElementById('isolationLevel').value,
-        delayMs: Number(document.getElementById('delayMs').value) || 1500
-      };
-      const res = await fetch(`/api/simulate/case${num}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      renderResult(await res.json());
+    async function runSimulation(caseEndpoint) {
+      const itemId = Number(document.getElementById('stopId').value) || 49397421;
+      const isolation = document.getElementById('isolationLevel').value;
+      const serviceType = document.getElementById('serviceType').value;
+
+      try {
+        const res = await fetch(`/api/simulate/${caseEndpoint}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ itemId, isolation, serviceType }),
+        });
+        const data = await res.json();
+        renderFormattedOutput(data);
+        await Promise.all([loadStatus(), fetchStops()]);
+      } catch (err) {
+        renderFormattedOutput({ success: false, error: err.message });
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
       loadStatus();
       fetchStops();
-    }
-
-    loadStatus();
-    fetchStops();
+    });
   </script>
 </body>
 </html>
