@@ -26,8 +26,8 @@ function sleep(ms) {
 }
 
 async function queueReplication(targetNodeId, operation, payload, sourceNodeId = CURRENT_NODE_ID) {
-  const queueHostId = Number(targetNodeId) === 1 ? Number(sourceNodeId) : 1;
-  const candidates = Array.from(new Set([queueHostId, Number(sourceNodeId), 1, 2, 3])).filter(
+  const preferredHost = Number(targetNodeId) === 1 ? Number(sourceNodeId) : 1;
+  const candidates = Array.from(new Set([preferredHost, Number(sourceNodeId), 1, 2, 3])).filter(
     (id) => id !== Number(targetNodeId)
   );
 
@@ -43,7 +43,6 @@ async function queueReplication(targetNodeId, operation, payload, sourceNodeId =
       // Try next surviving node
     }
   }
-  console.error(`No surviving node available to queue replication for Node ${targetNodeId}`);
   return null;
 }
 
@@ -418,15 +417,14 @@ export async function deleteStop(req, res) {
 export async function replayPendingQueue(req, res) {
   let totalPending = 0;
   let replayed = 0;
-  const perNode = {};
+  const errors = [];
 
   for (const hostId of [1, 2, 3]) {
     try {
       const [pending] = await pools[hostId].query(
-        `SELECT * FROM replication_queue WHERE status = 'PENDING' ORDER BY id ASC LIMIT 100`
+        `SELECT * FROM replication_queue WHERE status = 'PENDING' ORDER BY id ASC LIMIT 200`
       );
       totalPending += pending.length;
-      perNode[hostId] = { pending: pending.length, replayed: 0 };
 
       for (const item of pending) {
         const payload = typeof item.payload === 'string' ? JSON.parse(item.payload) : item.payload;
@@ -437,14 +435,27 @@ export async function replayPendingQueue(req, res) {
             await pools[target].query(
               `INSERT IGNORE INTO ${TABLE_NAME} (stop_id, service_date, service_type, station_name, arrival_delay, version)
                VALUES (?, ?, ?, ?, ?, ?)`,
-              [payload.stop_id, payload.service_date, payload.service_type, payload.station_name, payload.arrival_delay ?? 0, payload.version ?? 1]
+              [
+                payload.stop_id,
+                String(payload.service_date).slice(0, 10),
+                payload.service_type,
+                payload.station_name,
+                payload.arrival_delay ?? 0,
+                payload.version ?? 1,
+              ]
             );
           } else if (item.operation === 'UPDATE') {
             await pools[target].query(
               `UPDATE ${TABLE_NAME}
                SET service_date = ?, service_type = ?, station_name = ?, arrival_delay = ?, version = version + 1
                WHERE ${PK_COL} = ?`,
-              [payload.service_date, payload.service_type, payload.station_name, payload.arrival_delay ?? 0, payload.stop_id]
+              [
+                String(payload.service_date).slice(0, 10),
+                payload.service_type,
+                payload.station_name,
+                payload.arrival_delay ?? 0,
+                payload.stop_id,
+              ]
             );
           } else if (item.operation === 'DELETE') {
             await pools[target].query(`DELETE FROM ${TABLE_NAME} WHERE ${PK_COL} = ?`, [payload.stop_id]);
@@ -452,17 +463,16 @@ export async function replayPendingQueue(req, res) {
 
           await pools[hostId].query(`UPDATE replication_queue SET status = 'APPLIED' WHERE id = ?`, [item.id]);
           replayed += 1;
-          perNode[hostId].replayed += 1;
-        } catch (_) {
-          // Target node still offline
+        } catch (err) {
+          errors.push({ hostId, itemId: item.id, target, error: err.message });
         }
       }
     } catch (_) {
-      perNode[hostId] = { offline: true };
+      // Host node currently offline
     }
   }
 
-  const result = { success: true, totalPending, replayed, perNode };
+  const result = { success: true, totalPending, replayed, errors };
   if (res) return res.json(result);
   return result;
 }
