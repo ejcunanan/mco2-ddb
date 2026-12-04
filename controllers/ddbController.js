@@ -25,7 +25,7 @@ function sleep(ms) {
   return safeMs > 0 ? new Promise((resolve) => setTimeout(resolve, safeMs)) : Promise.resolve();
 }
 
-aasync function queueReplication(targetNodeId, operation, payload, sourceNodeId = CURRENT_NODE_ID) {
+async function queueReplication(targetNodeId, operation, payload, sourceNodeId = CURRENT_NODE_ID) {
   const queueHostId = Number(targetNodeId) === 1 ? Number(sourceNodeId) : 1;
   const candidates = Array.from(new Set([queueHostId, Number(sourceNodeId), 1, 2, 3])).filter(
     (id) => id !== Number(targetNodeId)
