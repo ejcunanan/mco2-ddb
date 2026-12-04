@@ -47,6 +47,65 @@ async function queueReplication(targetNodeId, operation, payload, sourceNodeId =
   }
   return null;
 }
+
+async function runReadTransaction({ txId, nodeId, itemId, isolationLevel, useSharedLock = true }) {
+  const pool = pools[nodeId];
+  const startTime = Date.now();
+  let conn;
+
+  try {
+    conn = await pool.getConnection();
+    await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+    await conn.beginTransaction();
+
+    const lockClause = useSharedLock ? ' LOCK IN SHARE MODE' : '';
+    const sql = `SELECT * FROM ${TABLE_NAME} WHERE ${PK_COL} = ? LIMIT 1${lockClause}`;
+    const [rows] = await conn.query(sql, [itemId]);
+
+    await sleep(150);
+
+    await conn.commit();
+    const endTime = Date.now();
+    const row = rows[0] || null;
+
+    return {
+      txId,
+      nodeId,
+      status: 'COMMITTED',
+      isolationLevel,
+      lockType: useSharedLock ? 'SHARED (S-LOCK)' : 'MVCC SNAPSHOT',
+      actionDetail: row
+        ? `Read delay = ${row.arrival_delay}m (v${row.version}) at ${row.station_name}`
+        : `Read 0 rows (Stop #${itemId} not found)`,
+      sql,
+      startOffsetMs: startTime,
+      endOffsetMs: endTime,
+      durationMs: endTime - startTime,
+      rowCount: rows.length,
+      data: row,
+    };
+  } catch (err) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) {}
+    }
+    const endTime = Date.now();
+    return {
+      txId,
+      nodeId,
+      status: 'ABORTED',
+      isolationLevel,
+      error: err.message,
+      startOffsetMs: startTime,
+      endOffsetMs: endTime,
+      durationMs: endTime - startTime,
+      rowCount: 0,
+      data: null,
+    };
+  } finally {
+    if (conn) conn.release();
+  }
+}
+
 // ============================================================================
 // 1. CLUSTER STATUS (Exact row counts + per-node & cluster pending queue)
 // ============================================================================
@@ -94,7 +153,7 @@ export async function getClusterStatus(req, res) {
 }
 
 // ============================================================================
-// 2. SELECT STOPS
+// 2. SELECT STOPS (With automatic failover across nodes 1 -> 2 -> 3)
 // ============================================================================
 export async function readStops(req, res) {
   const isolationLevel = sanitizeIsolation(req.query.isolation);
@@ -103,22 +162,32 @@ export async function readStops(req, res) {
   const station = (req.query.station || '').trim();
   const serviceType = (req.query.service_type || '').trim();
 
-  let sourceNode = Number(CURRENT_NODE_ID) || 1;
+  let primaryNode = Number(CURRENT_NODE_ID) || 1;
   if (serviceType === 'Intercity') {
-    sourceNode = 2;
+    primaryNode = 2;
   } else if (serviceType && serviceType !== 'Intercity') {
-    sourceNode = 3;
+    primaryNode = 3;
   }
 
-  let conn;
-  try {
-    try {
-      conn = await pools[sourceNode].getConnection();
-    } catch (_) {
-      sourceNode = 1;
-      conn = await pools[1].getConnection();
-    }
+  const fallbackOrder = Array.from(new Set([primaryNode, 1, 2, 3]));
+  let sourceNode = primaryNode;
+  let conn = null;
 
+  for (const candidate of fallbackOrder) {
+    try {
+      conn = await pools[candidate].getConnection();
+      sourceNode = candidate;
+      break;
+    } catch (_) {
+      // Try next surviving node
+    }
+  }
+
+  if (!conn) {
+    return res.status(503).json({ success: false, error: 'All database nodes are unreachable.' });
+  }
+
+  try {
     await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
     await conn.beginTransaction();
 
@@ -163,7 +232,7 @@ export async function readStops(req, res) {
 }
 
 // ============================================================================
-// 3. DISTRIBUTED INSERT / UPDATE / DELETE (With Lock Hold Delay & Queue Fallback)
+// 3. DISTRIBUTED INSERT / UPDATE / DELETE (Parallel Writes + Queue Fallback)
 // ============================================================================
 export async function createStop(req, res) {
   const { stop_id, service_date, service_type, station_name, arrival_delay, isolation, delayMs } = req.body;
@@ -375,8 +444,9 @@ export async function deleteStop(req, res) {
     results,
   });
 }
+
 // ============================================================================
-// 4. REPLICATION QUEUE RECOVERY (Background Worker + /api/recover)
+// 4. REPLICATION QUEUE RECOVERY (Uses log_id & stop_id schema columns)
 // ============================================================================
 export async function replayPendingQueue(req, res) {
   let totalPending = 0;
@@ -443,7 +513,7 @@ export async function replayPendingQueue(req, res) {
 }
 
 // ============================================================================
-// 5. CONCURRENCY SIMULATION HARNESS (Cases 1-4 with Written vs Read Values)
+// 5. CONCURRENCY SIMULATION HARNESS (Cases 1-4)
 // ============================================================================
 export async function simulateConcurrency(req, res) {
   const { caseType, itemId = 1, isolation = 'REPEATABLE READ', serviceType = 'Intercity' } = req.body;
@@ -498,7 +568,6 @@ export async function simulateConcurrency(req, res) {
           [id]
         );
 
-        // Signal that T1 now holds the Exclusive (X) lock and has written the uncommitted +5 value
         resolveXLock();
 
         await sleep(1200);
@@ -535,7 +604,6 @@ export async function simulateConcurrency(req, res) {
       }
     })();
 
-    // Wait until T1 actually holds the X-lock on MySQL before starting T2
     await xLockAcquired;
     await sleep(100);
 
@@ -577,7 +645,7 @@ export async function simulateConcurrency(req, res) {
       ],
     });
   }
-  
+
   if (caseType === 'CASE_3_CONCURRENT_WRITES') {
     const startBase = Date.now();
     const runWriter = async (txId, delayBeforeStart, holdMs, delta) => {
