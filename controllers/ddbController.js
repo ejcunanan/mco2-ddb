@@ -64,6 +64,7 @@ async function runReadTransaction({ txId, nodeId, itemId, isolationLevel, useSha
 
     await conn.commit();
     const endTime = Date.now();
+    const row = rows[0] || null;
 
     return {
       txId,
@@ -71,12 +72,15 @@ async function runReadTransaction({ txId, nodeId, itemId, isolationLevel, useSha
       status: 'COMMITTED',
       isolationLevel,
       lockType: useSharedLock ? 'SHARED (S-LOCK)' : 'MVCC SNAPSHOT',
+      actionDetail: row
+        ? `Read delay = ${row.arrival_delay}m (v${row.version}) at ${row.station_name}`
+        : `Read 0 rows (Stop #${itemId} not found)`,
       sql,
       startOffsetMs: startTime,
       endOffsetMs: endTime,
       durationMs: endTime - startTime,
       rowCount: rows.length,
-      data: rows[0] || null,
+      data: row,
     };
   } catch (err) {
     if (conn) {
@@ -484,7 +488,7 @@ export async function replayPendingQueue(req, res) {
 }
 
 // ============================================================================
-// 5. CONCURRENCY SIMULATION HARNESS (Cases 1-4)
+// 5. CONCURRENCY SIMULATION HARNESS (Cases 1-4 with Written vs Read Values)
 // ============================================================================
 export async function simulateConcurrency(req, res) {
   const { caseType, itemId = 1, isolation = 'REPEATABLE READ', serviceType = 'Intercity' } = req.body;
@@ -493,15 +497,18 @@ export async function simulateConcurrency(req, res) {
 
   if (caseType === 'CASE_1_CONCURRENT_READS') {
     const [tx1, tx2] = await Promise.all([
-      runReadTransaction({ txId: 'T1', nodeId: 1, itemId: id, isolationLevel, useSharedLock: true }),
-      runReadTransaction({ txId: 'T2', nodeId: 2, itemId: id, isolationLevel, useSharedLock: true }),
+      runReadTransaction({ txId: 'T1 (Reader 1)', nodeId: 1, itemId: id, isolationLevel, useSharedLock: true }),
+      runReadTransaction({ txId: 'T2 (Reader 2)', nodeId: 2, itemId: id, isolationLevel, useSharedLock: true }),
     ]);
+
+    const val1 = tx1.data ? `${tx1.data.arrival_delay}m (v${tx1.data.version})` : 'null';
+    const val2 = tx2.data ? `${tx2.data.arrival_delay}m (v${tx2.data.version})` : 'null';
 
     return res.json({
       success: true,
       caseType,
       isolationLevel,
-      summary: 'Both T1 (Node 1) and T2 (Node 2) acquired Shared (S) locks concurrently without blocking.',
+      summary: `Both T1 (Node 1) and T2 (Node 2) acquired Shared (S) locks concurrently without blocking. T1 read ${val1}; T2 read ${val2}.`,
       transactions: [tx1, tx2],
     });
   }
@@ -509,24 +516,41 @@ export async function simulateConcurrency(req, res) {
   if (caseType === 'CASE_2_READ_WRITE_CONFLICT') {
     const startBase = Date.now();
     let conn1;
+    let initialDelay = null;
+    let writtenDelay = null;
+
     const tx1Promise = (async () => {
       const tStart = Date.now();
       try {
         conn1 = await pools[1].getConnection();
         await conn1.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
         await conn1.beginTransaction();
+
+        const [beforeRows] = await conn1.query(
+          `SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`,
+          [id]
+        );
+        initialDelay = beforeRows[0]?.arrival_delay ?? 0;
+        const oldVer = beforeRows[0]?.version ?? 1;
+        writtenDelay = Number(initialDelay) + 5;
+
         await conn1.query(
           `UPDATE ${TABLE_NAME} SET arrival_delay = arrival_delay + 5, version = version + 1 WHERE ${PK_COL} = ?`,
           [id]
         );
         await sleep(1200);
         await conn1.commit();
+
         return {
           txId: 'T1 (Writer)',
           nodeId: 1,
           status: 'COMMITTED',
           isolationLevel,
           lockType: 'EXCLUSIVE (X-LOCK)',
+          delta: '+5',
+          beforeValue: initialDelay,
+          afterValue: writtenDelay,
+          actionDetail: `Wrote +5m to arrival_delay (${initialDelay}m → ${writtenDelay}m, v${oldVer} → v${oldVer + 1})`,
           startOffsetMs: tStart - startBase,
           endOffsetMs: Date.now() - startBase,
           durationMs: Date.now() - tStart,
@@ -558,17 +582,28 @@ export async function simulateConcurrency(req, res) {
     });
     const tx1 = await tx1Promise;
 
+    const readVal = tx2Raw.data?.arrival_delay;
+    let behaviorNote = '';
+    if (isolationLevel === 'READ UNCOMMITTED') {
+      behaviorNote = `Dirty Read: T2 read T1's uncommitted value (${readVal}m) while T1 was still holding its X-lock.`;
+    } else if (isolationLevel === 'SERIALIZABLE') {
+      behaviorNote = `Blocked & Serialized: T2's S-lock waited until T1 committed (+5), then read the committed value (${readVal}m).`;
+    } else {
+      behaviorNote = `MVCC Snapshot Read: T2 did not block on T1's X-lock and read the pre-update snapshot (${readVal}m instead of ${writtenDelay}m).`;
+    }
+
     return res.json({
       success: true,
       caseType,
       isolationLevel,
-      summary: useSharedLock
-        ? 'Under SERIALIZABLE, T2 (S-lock) blocked until T1 released its Exclusive (X) lock.'
-        : `Under ${isolationLevel}, T2 read a consistent MVCC snapshot without blocking on T1's X-lock.`,
+      summary: `T1 wrote +5 (${initialDelay}m → ${writtenDelay}m). ${behaviorNote}`,
       transactions: [
         tx1,
         {
           ...tx2Raw,
+          actionDetail: `Read delay = ${readVal ?? 'N/A'}m (v${tx2Raw.data?.version ?? '?'}) — ${
+            readVal === writtenDelay ? 'Saw +5 write' : `Saw pre-write value (${initialDelay}m)`
+          }`,
           startOffsetMs: tx2Raw.startOffsetMs - startBase,
           endOffsetMs: tx2Raw.endOffsetMs - startBase,
         },
@@ -586,18 +621,32 @@ export async function simulateConcurrency(req, res) {
         conn = await pools[1].getConnection();
         await conn.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
         await conn.beginTransaction();
+
+        const [beforeRows] = await conn.query(
+          `SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`,
+          [id]
+        );
+        const beforeVal = Number(beforeRows[0]?.arrival_delay ?? 0);
+        const oldVer = Number(beforeRows[0]?.version ?? 1);
+        const afterVal = beforeVal + delta;
+
         await conn.query(
           `UPDATE ${TABLE_NAME} SET arrival_delay = arrival_delay + ?, version = version + 1 WHERE ${PK_COL} = ?`,
           [delta, id]
         );
         await sleep(holdMs);
         await conn.commit();
+
         return {
           txId,
           nodeId: 1,
           status: 'COMMITTED',
           isolationLevel,
           lockType: 'EXCLUSIVE (X-LOCK)',
+          delta: `+${delta}`,
+          beforeValue: beforeVal,
+          afterValue: afterVal,
+          actionDetail: `Wrote +${delta}m (${beforeVal}m → ${afterVal}m, v${oldVer} → v${oldVer + 1})`,
           startOffsetMs: tStart - startBase,
           endOffsetMs: Date.now() - startBase,
           durationMs: Date.now() - tStart,
@@ -627,7 +676,7 @@ export async function simulateConcurrency(req, res) {
       success: true,
       caseType,
       isolationLevel,
-      summary: 'T2 waited for T1 to release its Exclusive (X) lock on the same row before committing.',
+      summary: `T1 wrote +1 (${tx1.beforeValue}m → ${tx1.afterValue}m), then T2 waited for T1's X-lock to release before writing +2 (${tx2.beforeValue}m → ${tx2.afterValue}m). Net change: +3m.`,
       transactions: [tx1, tx2],
     });
   }
@@ -651,14 +700,18 @@ export async function simulateConcurrency(req, res) {
           [serviceType]
         );
         await conn1.commit();
+        const c1 = firstScan[0].cnt;
+        const c2 = secondScan[0].cnt;
         return {
           txId: 'T1 (Range Reader)',
           nodeId: 1,
           status: 'COMMITTED',
           isolationLevel,
-          firstCount: firstScan[0].cnt,
-          secondCount: secondScan[0].cnt,
-          phantomObserved: firstScan[0].cnt !== secondScan[0].cnt,
+          lockType: isolationLevel === 'SERIALIZABLE' ? 'NEXT-KEY S-LOCK' : 'MVCC SNAPSHOT',
+          firstCount: c1,
+          secondCount: c2,
+          phantomObserved: c1 !== c2,
+          actionDetail: `Scan 1 read ${c1} rows → Scan 2 read ${c2} rows (${c1 !== c2 ? `+${c2 - c1} phantom row seen` : 'consistent snapshot'})`,
           startOffsetMs: tStart - startBase,
           endOffsetMs: Date.now() - startBase,
           durationMs: Date.now() - tStart,
@@ -698,7 +751,9 @@ export async function simulateConcurrency(req, res) {
         txId: 'T2 (Range Inserter)',
         nodeId: 1,
         status: 'COMMITTED',
+        lockType: 'EXCLUSIVE (X-LOCK)',
         insertedStopId: phantomId,
+        actionDetail: `Inserted +1 new '${serviceType}' row (Stop #${phantomId})`,
         startOffsetMs: t2Start - startBase,
         endOffsetMs: Date.now() - startBase,
         durationMs: Date.now() - t2Start,
@@ -724,8 +779,8 @@ export async function simulateConcurrency(req, res) {
       caseType,
       isolationLevel,
       summary: tx1.phantomObserved
-        ? `Phantom read observed under ${isolationLevel}: count changed from ${tx1.firstCount} to ${tx1.secondCount}.`
-        : `No phantom read under ${isolationLevel}: range remained consistent (${tx1.firstCount} rows).`,
+        ? `T2 inserted +1 row (Stop #${phantomId}). Phantom read observed under ${isolationLevel}: T1's count changed from ${tx1.firstCount} to ${tx1.secondCount}.`
+        : `T2 inserted +1 row (Stop #${phantomId}). No phantom read under ${isolationLevel}: T1's range count remained ${tx1.firstCount} rows.`,
       transactions: [tx1, tx2],
     });
   }

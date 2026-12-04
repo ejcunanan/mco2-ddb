@@ -285,6 +285,10 @@
     .output-summary {
       font-size: 0.85rem;
       color: #cbd5e1;
+      background: rgba(59, 130, 246, 0.08);
+      border-left: 3px solid var(--blue);
+      padding: 8px 10px;
+      border-radius: 4px;
     }
 
     .node-result-list {
@@ -300,7 +304,7 @@
       padding: 10px 12px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
       font-size: 0.84rem;
     }
 
@@ -312,8 +316,18 @@
       gap: 8px;
     }
 
+    .node-result-action {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: #f8fafc;
+      background: rgba(255, 255, 255, 0.04);
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
     .node-result-meta {
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       color: var(--muted);
       margin-top: 2px;
     }
@@ -759,7 +773,7 @@
         return;
       }
 
-      // 3. Concurrency Simulation (Cases 1-4) with Gantt Timeline Bars
+      // 3. Concurrency Simulation (Cases 1-4) with Written/Read Values & Gantt Bars
       if (data.caseType && Array.isArray(data.transactions)) {
         const minStart = Math.min(...data.transactions.map((t) => Number(t.startOffsetMs) || 0));
         const normalized = data.transactions.map((t) => {
@@ -785,12 +799,12 @@
             else if (String(tx.lockType).includes('EXCLUSIVE')) barClass = 'bar-xlock';
             else if (String(tx.lockType).includes('MVCC')) barClass = 'bar-mvcc';
 
-            const extra = tx.error
+            const actionLine = tx.error
               ? `Error: ${tx.error}`
-              : typeof tx.firstCount === 'number'
-              ? `1st Scan: ${tx.firstCount} rows | 2nd Scan: ${tx.secondCount} rows`
+              : tx.actionDetail
+              ? tx.actionDetail
               : tx.data
-              ? `Station: ${tx.data.station_name} | Delay: ${tx.data.arrival_delay}m | v${tx.data.version}`
+              ? `Read delay = ${tx.data.arrival_delay}m (v${tx.data.version})`
               : '';
 
             return `
@@ -798,10 +812,11 @@
                 <div class="node-result-top">
                   <div>
                     <strong>${escapeHtml(tx.txId)}</strong> <span style="color:var(--muted);font-size:0.78rem;">(Node ${escapeHtml(tx.nodeId)}${escapeHtml(lockInfo)})</span>
-                    <div class="node-result-meta">Start +${tx.normStart}ms → End +${tx.normEnd}ms${extra ? ` • ${escapeHtml(extra)}` : ''}</div>
+                    <div class="node-result-meta">Start +${tx.normStart}ms → End +${tx.normEnd}ms</div>
                   </div>
                   <span class="badge ${badgeClass}">${escapeHtml(tx.status)}</span>
                 </div>
+                ${actionLine ? `<div class="node-result-action">${escapeHtml(actionLine)}</div>` : ''}
                 <div class="timeline-track" title="+${tx.normStart}ms to +${tx.normEnd}ms (${tx.normDur}ms)">
                   <div class="timeline-bar ${barClass}" style="left: ${leftPct}%; width: ${widthPct}%;">
                     ${tx.normDur} ms
