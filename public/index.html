@@ -414,7 +414,7 @@
 
     .query-bar {
       display: grid;
-      grid-template-columns: 2fr 1.5fr 0.7fr auto;
+      grid-template-columns: 1fr 1.8fr 1.4fr 0.6fr auto;
       gap: 10px;
     }
 
@@ -616,6 +616,7 @@
       <h2>Query Distributed Records (SELECT)</h2>
 
       <div class="query-bar">
+        <input type="number" id="filterStopId" placeholder="Search by Stop ID..." />
         <input type="text" id="filterStation" placeholder="Filter by station name..." />
         <select id="filterServiceType">
           <option value="">All Service Types</option>
@@ -892,12 +893,14 @@
     }
 
     async function fetchStops() {
+      const stopId = document.getElementById('filterStopId').value.trim();
       const station = document.getElementById('filterStation').value.trim();
       const serviceType = document.getElementById('filterServiceType').value;
       const limit = document.getElementById('filterLimit').value || 25;
       const isolation = document.getElementById('isolationLevel').value;
 
       const params = new URLSearchParams({ isolation, limit });
+      if (stopId) params.append('stop_id', stopId);
       if (station) params.append('station', station);
       if (serviceType) params.append('service_type', serviceType);
 
