@@ -299,17 +299,79 @@
       border-radius: 8px;
       padding: 10px 12px;
       display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 0.84rem;
+    }
+
+    .node-result-top {
+      display: flex;
       justify-content: space-between;
       align-items: center;
       flex-wrap: wrap;
       gap: 8px;
-      font-size: 0.84rem;
     }
 
     .node-result-meta {
       font-size: 0.78rem;
       color: var(--muted);
       margin-top: 2px;
+    }
+
+    /* Execution Timeline Gantt Bars */
+    .timeline-scale {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.72rem;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      padding: 0 2px;
+    }
+
+    .timeline-track {
+      position: relative;
+      width: 100%;
+      height: 22px;
+      background: #070b14;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+
+    .timeline-bar {
+      position: absolute;
+      top: 2px;
+      bottom: 2px;
+      border-radius: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.72rem;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #fff;
+      white-space: nowrap;
+      padding: 0 6px;
+      min-width: 44px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+    }
+
+    .bar-xlock {
+      background: linear-gradient(90deg, #f59e0b, #d97706);
+      color: #0b1120;
+    }
+
+    .bar-slock {
+      background: linear-gradient(90deg, #3b82f6, #2563eb);
+    }
+
+    .bar-mvcc {
+      background: linear-gradient(90deg, #10b981, #059669);
+      color: #0b1120;
+    }
+
+    .bar-aborted {
+      background: linear-gradient(90deg, #ef4444, #dc2626);
     }
 
     details.raw-json {
@@ -625,11 +687,13 @@
 
             return `
               <div class="node-result-item">
-                <div>
-                  <strong>${escapeHtml(nodeLabel)}</strong>
-                  <div class="node-result-meta">${escapeHtml(detailText)}</div>
+                <div class="node-result-top">
+                  <div>
+                    <strong>${escapeHtml(nodeLabel)}</strong>
+                    <div class="node-result-meta">${escapeHtml(detailText)}</div>
+                  </div>
+                  <span class="badge ${badgeClass}">${escapeHtml(info.status)}</span>
                 </div>
-                <span class="badge ${badgeClass}">${escapeHtml(info.status)}</span>
               </div>
             `;
           })
@@ -666,11 +730,13 @@
               .map(
                 (e) => `
               <div class="node-result-item">
-                <div>
-                  <strong>Queue Item #${escapeHtml(e.itemId)} → Node ${escapeHtml(e.target)}</strong>
-                  <div class="node-result-meta">Still pending on Node ${escapeHtml(e.hostId)}: ${escapeHtml(e.error)}</div>
+                <div class="node-result-top">
+                  <div>
+                    <strong>Queue Item #${escapeHtml(e.itemId)} → Node ${escapeHtml(e.target)}</strong>
+                    <div class="node-result-meta">Still pending on Node ${escapeHtml(e.hostId)}: ${escapeHtml(e.error)}</div>
+                  </div>
+                  <span class="badge badge-queued">PENDING</span>
                 </div>
-                <span class="badge badge-queued">PENDING</span>
               </div>`
               )
               .join('')
@@ -693,17 +759,32 @@
         return;
       }
 
-      // 3. Concurrency Simulation (Cases 1-4)
+      // 3. Concurrency Simulation (Cases 1-4) with Gantt Timeline Bars
       if (data.caseType && Array.isArray(data.transactions)) {
-        const txHtml = data.transactions
+        const minStart = Math.min(...data.transactions.map((t) => Number(t.startOffsetMs) || 0));
+        const normalized = data.transactions.map((t) => {
+          const s = Math.max(0, (Number(t.startOffsetMs) || 0) - minStart);
+          const e = Math.max(s + 1, (Number(t.endOffsetMs) || s + (Number(t.durationMs) || 1)) - minStart);
+          const dur = Number(t.durationMs) || (e - s);
+          return { ...t, normStart: s, normEnd: e, normDur: dur };
+        });
+
+        const maxEnd = Math.max(...normalized.map((t) => t.normEnd), 1);
+        const midTick = Math.round(maxEnd / 2);
+
+        const txHtml = normalized
           .map((tx) => {
             const ok = tx.status === 'COMMITTED';
             const badgeClass = ok ? 'badge-committed' : 'badge-aborted';
             const lockInfo = tx.lockType ? ` • ${tx.lockType}` : '';
-            const timing =
-              typeof tx.durationMs === 'number'
-                ? `Start +${tx.startOffsetMs}ms → End +${tx.endOffsetMs}ms (${tx.durationMs}ms)`
-                : '';
+            const leftPct = Math.min(92, (tx.normStart / maxEnd) * 100).toFixed(2);
+            const widthPct = Math.max(8, Math.min(100 - Number(leftPct), (tx.normDur / maxEnd) * 100)).toFixed(2);
+
+            let barClass = 'bar-slock';
+            if (!ok) barClass = 'bar-aborted';
+            else if (String(tx.lockType).includes('EXCLUSIVE')) barClass = 'bar-xlock';
+            else if (String(tx.lockType).includes('MVCC')) barClass = 'bar-mvcc';
+
             const extra = tx.error
               ? `Error: ${tx.error}`
               : typeof tx.firstCount === 'number'
@@ -714,11 +795,18 @@
 
             return `
               <div class="node-result-item">
-                <div>
-                  <strong>${escapeHtml(tx.txId)}</strong> <span style="color:var(--muted);font-size:0.78rem;">(Node ${escapeHtml(tx.nodeId)}${escapeHtml(lockInfo)})</span>
-                  <div class="node-result-meta">${escapeHtml(timing)}${extra ? ` • ${escapeHtml(extra)}` : ''}</div>
+                <div class="node-result-top">
+                  <div>
+                    <strong>${escapeHtml(tx.txId)}</strong> <span style="color:var(--muted);font-size:0.78rem;">(Node ${escapeHtml(tx.nodeId)}${escapeHtml(lockInfo)})</span>
+                    <div class="node-result-meta">Start +${tx.normStart}ms → End +${tx.normEnd}ms${extra ? ` • ${escapeHtml(extra)}` : ''}</div>
+                  </div>
+                  <span class="badge ${badgeClass}">${escapeHtml(tx.status)}</span>
                 </div>
-                <span class="badge ${badgeClass}">${escapeHtml(tx.status)}</span>
+                <div class="timeline-track" title="+${tx.normStart}ms to +${tx.normEnd}ms (${tx.normDur}ms)">
+                  <div class="timeline-bar ${barClass}" style="left: ${leftPct}%; width: ${widthPct}%;">
+                    ${tx.normDur} ms
+                  </div>
+                </div>
               </div>
             `;
           })
@@ -730,6 +818,11 @@
             <span class="badge badge-info">${escapeHtml(data.isolationLevel)}</span>
           </div>
           <div class="output-summary">${escapeHtml(data.summary || '')}</div>
+          <div class="timeline-scale">
+            <span>0 ms</span>
+            <span>+${midTick} ms</span>
+            <span>+${maxEnd} ms (Total Span)</span>
+          </div>
           <div class="node-result-list">${txHtml}</div>
           <details class="raw-json">
             <summary>View Raw JSON</summary>
