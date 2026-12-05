@@ -521,9 +521,22 @@ export async function simulateConcurrency(req, res) {
   const id = Number(itemId);
 
   if (caseType === 'CASE_1_CONCURRENT_READS') {
+    let fragmentNode = serviceType === 'Intercity' ? 2 : 3;
+    try {
+      const [metaRows] = await pools[1].query(
+        `SELECT service_type FROM ${TABLE_NAME} WHERE ${PK_COL} = ? LIMIT 1`,
+        [id]
+      );
+      if (metaRows.length > 0) {
+        fragmentNode = getFragmentNode(metaRows[0]);
+      }
+    } catch (_) {
+      // Fallback to serviceType from request
+    }
+
     const [tx1, tx2] = await Promise.all([
       runReadTransaction({ txId: 'T1 (Reader 1)', nodeId: 1, itemId: id, isolationLevel, useSharedLock: true }),
-      runReadTransaction({ txId: 'T2 (Reader 2)', nodeId: 2, itemId: id, isolationLevel, useSharedLock: true }),
+      runReadTransaction({ txId: 'T2 (Reader 2)', nodeId: fragmentNode, itemId: id, isolationLevel, useSharedLock: true }),
     ]);
 
     const val1 = tx1.data ? `${tx1.data.arrival_delay}m (v${tx1.data.version})` : 'null';
@@ -533,7 +546,7 @@ export async function simulateConcurrency(req, res) {
       success: true,
       caseType,
       isolationLevel,
-      summary: `Both T1 (Node 1) and T2 (Node 2) acquired Shared (S) locks concurrently without blocking. T1 read ${val1}; T2 read ${val2}.`,
+      summary: `Both T1 (Node 1) and T2 (Node ${fragmentNode}) acquired Shared (S) locks concurrently without blocking. T1 read ${val1}; T2 read ${val2}.`,
       transactions: [tx1, tx2],
     });
   }
