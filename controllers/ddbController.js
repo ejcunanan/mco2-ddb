@@ -696,11 +696,12 @@ export async function simulateConcurrency(req, res) {
         await conn.beginTransaction();
 
         const [beforeRows] = await conn.query(
-          `SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`,
+          `SELECT service_date, service_type, station_name, arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`,
           [id]
         );
-        const beforeVal = Number(beforeRows[0]?.arrival_delay ?? 0);
-        const oldVer = Number(beforeRows[0]?.version ?? 1);
+        const rowBefore = beforeRows[0];
+        const beforeVal = Number(rowBefore?.arrival_delay ?? 0);
+        const oldVer = Number(rowBefore?.version ?? 1);
         const afterVal = beforeVal + delta;
 
         await conn.query(
@@ -719,6 +720,8 @@ export async function simulateConcurrency(req, res) {
           delta: `+${delta}`,
           beforeValue: beforeVal,
           afterValue: afterVal,
+          afterVersion: oldVer + 1,
+          rowSnapshot: rowBefore,
           actionDetail: `Wrote +${delta}m (${beforeVal}m → ${afterVal}m, v${oldVer} → v${oldVer + 1})`,
           startOffsetMs: tStart - startBase,
           endOffsetMs: Date.now() - startBase,
@@ -745,116 +748,43 @@ export async function simulateConcurrency(req, res) {
       runWriter('T2 (Writer B)', 150, 200, 2),
     ]);
 
-    return res.json({
-      success: true,
-      caseType,
-      isolationLevel,
-      summary: `T1 wrote +1 (${tx1.beforeValue}m → ${tx1.afterValue}m), then T2 waited for T1's X-lock to release before writing +2 (${tx2.beforeValue}m → ${tx2.afterValue}m). Net change: +3m.`,
-      transactions: [tx1, tx2],
-    });
-  }
+    // Sync final committed state on Node 1 to the corresponding fragment shard (Node 2 or Node 3)
+    const finalTx = tx2.status === 'COMMITTED' ? tx2 : tx1;
+    let targetShard = getFragmentNode(finalTx.rowSnapshot || { service_type: serviceType });
 
-  if (caseType === 'CASE_4_PHANTOM_READ') {
-    const startBase = Date.now();
-    let conn1;
-    const tx1Promise = (async () => {
-      const tStart = Date.now();
+    if (finalTx.status === 'COMMITTED') {
       try {
-        conn1 = await pools[1].getConnection();
-        await conn1.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
-        await conn1.beginTransaction();
-        const [firstScan] = await conn1.query(
-          `SELECT COUNT(*) AS cnt FROM ${TABLE_NAME} WHERE service_type = ?`,
-          [serviceType]
+        await pools[targetShard].query(
+          `UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = ? WHERE ${PK_COL} = ?`,
+          [finalTx.afterValue, finalTx.afterVersion, id]
         );
-        await sleep(1200);
-        const [secondScan] = await conn1.query(
-          `SELECT COUNT(*) AS cnt FROM ${TABLE_NAME} WHERE service_type = ?`,
-          [serviceType]
+      } catch (_) {
+        await queueReplication(
+          targetShard,
+          'UPDATE',
+          {
+            stop_id: id,
+            service_date: String(finalTx.rowSnapshot?.service_date || '2026-12-05').slice(0, 10),
+            service_type: finalTx.rowSnapshot?.service_type || serviceType,
+            station_name: finalTx.rowSnapshot?.station_name || 'Unknown',
+            arrival_delay: finalTx.afterValue,
+          },
+          1
         );
-        await conn1.commit();
-        const c1 = firstScan[0].cnt;
-        const c2 = secondScan[0].cnt;
-        return {
-          txId: 'T1 (Range Reader)',
-          nodeId: 1,
-          status: 'COMMITTED',
-          isolationLevel,
-          lockType: isolationLevel === 'SERIALIZABLE' ? 'NEXT-KEY S-LOCK' : 'MVCC SNAPSHOT',
-          firstCount: c1,
-          secondCount: c2,
-          phantomObserved: c1 !== c2,
-          actionDetail: `Scan 1 read ${c1} rows → Scan 2 read ${c2} rows (${c1 !== c2 ? `+${c2 - c1} phantom row seen` : 'consistent snapshot'})`,
-          startOffsetMs: tStart - startBase,
-          endOffsetMs: Date.now() - startBase,
-          durationMs: Date.now() - tStart,
-        };
-      } catch (err) {
-        if (conn1) try { await conn1.rollback(); } catch (_) {}
-        return {
-          txId: 'T1 (Range Reader)',
-          nodeId: 1,
-          status: 'ABORTED',
-          error: err.message,
-          startOffsetMs: tStart - startBase,
-          endOffsetMs: Date.now() - startBase,
-          durationMs: Date.now() - tStart,
-        };
-      } finally {
-        if (conn1) conn1.release();
       }
-    })();
-
-    await sleep(200);
-    const phantomId = Math.floor(800000 + Math.random() * 190000);
-    let conn2;
-    const t2Start = Date.now();
-    let tx2;
-    try {
-      conn2 = await pools[1].getConnection();
-      await conn2.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
-      await conn2.beginTransaction();
-      await conn2.query(
-        `INSERT INTO ${TABLE_NAME} (stop_id, service_date, service_type, station_name, arrival_delay, version)
-         VALUES (?, CURDATE(), ?, 'Phantom Test Station', 0, 1)`,
-        [phantomId, serviceType]
-      );
-      await conn2.commit();
-      tx2 = {
-        txId: 'T2 (Range Inserter)',
-        nodeId: 1,
-        status: 'COMMITTED',
-        lockType: 'EXCLUSIVE (X-LOCK)',
-        insertedStopId: phantomId,
-        actionDetail: `Inserted +1 new '${serviceType}' row (Stop #${phantomId})`,
-        startOffsetMs: t2Start - startBase,
-        endOffsetMs: Date.now() - startBase,
-        durationMs: Date.now() - t2Start,
-      };
-    } catch (err) {
-      if (conn2) try { await conn2.rollback(); } catch (_) {}
-      tx2 = {
-        txId: 'T2 (Range Inserter)',
-        nodeId: 1,
-        status: 'ABORTED',
-        error: err.message,
-        startOffsetMs: t2Start - startBase,
-        endOffsetMs: Date.now() - startBase,
-        durationMs: Date.now() - t2Start,
-      };
-    } finally {
-      if (conn2) conn2.release();
     }
 
-    const tx1 = await tx1Promise;
+    const cleanTx1 = { ...tx1 };
+    const cleanTx2 = { ...tx2 };
+    delete cleanTx1.rowSnapshot;
+    delete cleanTx2.rowSnapshot;
+
     return res.json({
       success: true,
       caseType,
       isolationLevel,
-      summary: tx1.phantomObserved
-        ? `T2 inserted +1 row (Stop #${phantomId}). Phantom read observed under ${isolationLevel}: T1's count changed from ${tx1.firstCount} to ${tx1.secondCount}.`
-        : `T2 inserted +1 row (Stop #${phantomId}). No phantom read under ${isolationLevel}: T1's range count remained ${tx1.firstCount} rows.`,
-      transactions: [tx1, tx2],
+      summary: `T1 wrote +1 (${tx1.beforeValue}m → ${tx1.afterValue}m), then T2 waited for T1's X-lock to release before writing +2 (${tx2.beforeValue}m → ${tx2.afterValue}m). Net change: +3m (synced to Node ${targetShard}).`,
+      transactions: [cleanTx1, cleanTx2],
     });
   }
 
