@@ -543,6 +543,7 @@ export async function simulateConcurrency(req, res) {
     let conn1;
     let initialDelay = null;
     let writtenDelay = null;
+    let targetShard = 2;
     let resolveXLock;
     const xLockAcquired = new Promise((resolve) => {
       resolveXLock = resolve;
@@ -556,12 +557,14 @@ export async function simulateConcurrency(req, res) {
         await conn1.beginTransaction();
 
         const [beforeRows] = await conn1.query(
-          `SELECT arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`,
+          `SELECT service_date, service_type, station_name, arrival_delay, version FROM ${TABLE_NAME} WHERE ${PK_COL} = ? FOR UPDATE`,
           [id]
         );
-        initialDelay = beforeRows[0]?.arrival_delay ?? 0;
-        const oldVer = beforeRows[0]?.version ?? 1;
+        const rowBefore = beforeRows[0];
+        initialDelay = rowBefore?.arrival_delay ?? 0;
+        const oldVer = rowBefore?.version ?? 1;
         writtenDelay = Number(initialDelay) + 5;
+        targetShard = getFragmentNode(rowBefore);
 
         await conn1.query(
           `UPDATE ${TABLE_NAME} SET arrival_delay = arrival_delay + 5, version = version + 1 WHERE ${PK_COL} = ?`,
@@ -573,16 +576,38 @@ export async function simulateConcurrency(req, res) {
         await sleep(1200);
         await conn1.commit();
 
+        // Replicate the committed update to the corresponding fragment node (Node 2 or Node 3)
+        try {
+          await pools[targetShard].query(
+            `UPDATE ${TABLE_NAME} SET arrival_delay = ?, version = ? WHERE ${PK_COL} = ?`,
+            [writtenDelay, oldVer + 1, id]
+          );
+        } catch (repErr) {
+          await queueReplication(
+            targetShard,
+            'UPDATE',
+            {
+              stop_id: id,
+              service_date: String(rowBefore?.service_date || '2026-12-05').slice(0, 10),
+              service_type: rowBefore?.service_type || 'Intercity',
+              station_name: rowBefore?.station_name || 'Unknown',
+              arrival_delay: writtenDelay,
+            },
+            1
+          );
+        }
+
         return {
           txId: 'T1 (Writer)',
           nodeId: 1,
+          replicatedToNode: targetShard,
           status: 'COMMITTED',
           isolationLevel,
           lockType: 'EXCLUSIVE (X-LOCK)',
           delta: '+5',
           beforeValue: initialDelay,
           afterValue: writtenDelay,
-          actionDetail: `Wrote +5m to arrival_delay (${initialDelay}m → ${writtenDelay}m, v${oldVer} → v${oldVer + 1})`,
+          actionDetail: `Wrote +5m on Node 1 & replicated to Node ${targetShard} (${initialDelay}m → ${writtenDelay}m, v${oldVer} → v${oldVer + 1})`,
           startOffsetMs: tStart - startBase,
           endOffsetMs: Date.now() - startBase,
           durationMs: Date.now() - tStart,
@@ -631,7 +656,7 @@ export async function simulateConcurrency(req, res) {
       success: true,
       caseType,
       isolationLevel,
-      summary: `T1 wrote +5 (${initialDelay}m → ${writtenDelay}m). ${behaviorNote}`,
+      summary: `T1 wrote +5 (${initialDelay}m → ${writtenDelay}m) and synced Node ${targetShard}. ${behaviorNote}`,
       transactions: [
         tx1,
         {
